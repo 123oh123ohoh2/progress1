@@ -1,0 +1,12 @@
+{
+  "rewrites": [
+    { "source": "/api/(.*)", "destination": "https://progress-351h.onrender.com/api/$1" },
+    { "source": "/profile.html", "destination": "/index.html" },
+    { "source": "/user.html", "destination": "/index.html" },
+    { "source": "/chat.html", "destination": "/index.html" },
+    { "source": "/connect.html", "destination": "/index.html" },
+    { "source": "/explore.html", "destination": "/index.html" },
+    { "source": "/post.html", "destination": "/index.html" },
+    { "source": "/((?!api/|assets/|.*\\..*).*)", "destination": "/index.html" }
+  ]
+}

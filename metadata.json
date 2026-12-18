@@ -1,0 +1,8 @@
+{
+  "name": "Progress — Build Journal & Studio",
+  "description": "A tactile Pinterest-style build journal, live community channels, watch-together theater, and direct messaging studio.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

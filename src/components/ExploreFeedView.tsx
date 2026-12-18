@@ -1,0 +1,325 @@
+import { useMemo } from 'react';
+import { Columns3, Play, Plus, RotateCcw } from 'lucide-react';
+import { DAILY_PROMPT, LIVE_EVENT } from '../data/seedData';
+import { DAILY_PROMPT_MASCOT, EMPTY_STATE_MASCOT } from '../data/stickers';
+import type {
+  FeedCategory,
+  MakerProfile,
+  ProgressPin,
+  SavedBoard,
+  StudioPreferences,
+} from '../types/studio';
+import {
+  distributeMasonryColumns,
+  filterPins,
+  getMasonryGapClass,
+} from '../utils/studioLogic';
+import { PinCard } from './PinCard';
+
+interface ExploreFeedViewProps {
+  pins: ProgressPin[];
+  makersById: Record<string, MakerProfile>;
+  boards: SavedBoard[];
+  activeCategory: FeedCategory;
+  searchQuery: string;
+  preferences: StudioPreferences;
+  dailyPromptQuestion?: string | null;
+  onSelectCategory: (category: FeedCategory) => void;
+  onChangeColumns: (cols: 2 | 3 | 4 | 5) => void;
+  onResetSearch: () => void;
+  onOpenPin: (pinId: string) => void;
+  onToggleLike: (pinId: string) => void;
+  onQuickSave: (pinId: string) => void;
+  onOpenMaker: (makerId: string) => void;
+  onOpenComposer: () => void;
+  onJoinWatchTogether: () => void;
+}
+
+const CATEGORIES: { id: FeedCategory; label: string }[] = [
+  { id: 'all', label: 'All' },
+  { id: 'following', label: 'Following' },
+  { id: 'development', label: 'Development' },
+  { id: 'creative', label: 'Creative' },
+  { id: 'random', label: 'Random' },
+];
+
+export function ExploreFeedView({
+  pins,
+  makersById,
+  boards,
+  activeCategory,
+  searchQuery,
+  preferences,
+  dailyPromptQuestion,
+  onSelectCategory,
+  onChangeColumns,
+  onResetSearch,
+  onOpenPin,
+  onToggleLike,
+  onQuickSave,
+  onOpenMaker,
+  onOpenComposer,
+  onJoinWatchTogether,
+}: ExploreFeedViewProps) {
+  const filteredPins = useMemo(
+    () => filterPins(pins, makersById, activeCategory, searchQuery),
+    [pins, makersById, activeCategory, searchQuery]
+  );
+
+  const columns = useMemo(
+    () => distributeMasonryColumns(filteredPins, preferences.masonryColumns),
+    [filteredPins, preferences.masonryColumns]
+  );
+
+  const gapClass = getMasonryGapClass(preferences.cardDensity);
+
+  return (
+    <div className="space-y-5">
+      {/* Compact Daily Prompt & Live Event Strip (Progressing.online heritage) */}
+      {preferences.showPromptBanner && (
+        <section className="grid grid-cols-1 lg:grid-cols-12 gap-3.5">
+          <div
+            className="lg:col-span-7 rounded-2xl border p-4 flex flex-col justify-between gap-3"
+            style={{
+              backgroundColor: 'var(--studio-surface)',
+              borderColor: 'var(--studio-border)',
+            }}
+          >
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span
+                className="font-mono-tabular font-medium"
+                style={{ color: 'var(--studio-accent)' }}
+              >
+                {DAILY_PROMPT.dateLabel}
+              </span>
+              <span
+                className="font-mono-tabular"
+                style={{ color: 'var(--studio-ink-muted)' }}
+              >
+                {DAILY_PROMPT.responsesCount} logged today
+              </span>
+            </div>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <img
+                  src={DAILY_PROMPT_MASCOT}
+                  alt="Announcement companion"
+                  referrerPolicy="no-referrer"
+                  className="w-11 h-11 object-contain shrink-0 sticker-outline-safe hidden sm:block"
+                />
+                <p className="font-display text-base font-semibold tracking-tight leading-snug">
+                  {dailyPromptQuestion || DAILY_PROMPT.question}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenComposer}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold shrink-0 studio-smooth cursor-pointer whitespace-nowrap"
+                style={{
+                  backgroundColor: 'var(--studio-accent)',
+                  color: 'var(--studio-accent-ink)',
+                }}
+              >
+                <Plus size={14} />
+                <span>Log Answer</span>
+              </button>
+            </div>
+          </div>
+
+          <div
+            className="lg:col-span-5 rounded-2xl border p-4 flex flex-col justify-between gap-3"
+            style={{
+              backgroundColor: 'var(--studio-surface)',
+              borderColor: 'var(--studio-border)',
+            }}
+          >
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <span className="font-semibold" style={{ color: 'var(--studio-online)' }}>
+                Watch Together Live
+              </span>
+              <span
+                className="font-mono-tabular"
+                style={{ color: 'var(--studio-ink-muted)' }}
+              >
+                {LIVE_EVENT.attendees} watching
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="font-display text-sm font-semibold truncate">
+                  {LIVE_EVENT.title}
+                </div>
+                <div
+                  className="text-xs truncate mt-0.5"
+                  style={{ color: 'var(--studio-ink-muted)' }}
+                >
+                  Hosted by {LIVE_EVENT.host}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={onJoinWatchTogether}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border shrink-0 studio-smooth cursor-pointer whitespace-nowrap"
+                style={{
+                  borderColor: 'var(--studio-border)',
+                  backgroundColor: 'var(--studio-surface-muted)',
+                }}
+              >
+                <Play size={12} className="fill-current" />
+                <span>Join Room</span>
+              </button>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {/* Filter Tabs + Pinterest Column Density Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div
+          className="inline-flex items-center gap-1 p-1 rounded-xl border overflow-x-auto max-w-full"
+          role="tablist"
+          aria-label="Filter progress pins by category"
+          style={{
+            backgroundColor: 'var(--studio-surface)',
+            borderColor: 'var(--studio-border)',
+          }}
+        >
+          {CATEGORIES.map((cat) => {
+            const active = activeCategory === cat.id;
+            return (
+              <button
+                key={cat.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => onSelectCategory(cat.id)}
+                className="px-3.5 py-1.5 rounded-lg text-xs font-semibold studio-smooth cursor-pointer whitespace-nowrap shrink-0"
+                style={{
+                  backgroundColor: active ? 'var(--studio-ink)' : 'transparent',
+                  color: active ? 'var(--studio-surface)' : 'var(--studio-ink-muted)',
+                }}
+              >
+                {cat.label}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex items-center gap-2 text-xs">
+          <span
+            className="font-mono-tabular hidden sm:inline"
+            style={{ color: 'var(--studio-ink-muted)' }}
+          >
+            {filteredPins.length} pins
+          </span>
+          <div
+            className="hidden md:inline-flex items-center gap-1 p-1 rounded-xl border"
+            style={{
+              backgroundColor: 'var(--studio-surface)',
+              borderColor: 'var(--studio-border)',
+            }}
+            aria-label="Masonry columns"
+          >
+            <Columns3 size={13} className="mx-1.5 opacity-60" aria-hidden="true" />
+            {([2, 3, 4, 5] as const).map((colCount) => {
+              const active = preferences.masonryColumns === colCount;
+              return (
+                <button
+                  key={colCount}
+                  type="button"
+                  onClick={() => onChangeColumns(colCount)}
+                  aria-label={`${colCount} masonry columns`}
+                  aria-pressed={active}
+                  className="w-7 h-7 rounded-lg font-mono-tabular text-xs font-medium studio-smooth cursor-pointer"
+                  style={{
+                    backgroundColor: active ? 'var(--studio-surface-muted)' : 'transparent',
+                    color: active ? 'var(--studio-ink)' : 'var(--studio-ink-muted)',
+                  }}
+                >
+                  {colCount}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      {/* Pinterest Staggered Masonry Grid */}
+      {filteredPins.length === 0 ? (
+        <div
+          className="rounded-2xl border p-12 text-center space-y-3"
+          style={{
+            backgroundColor: 'var(--studio-surface)',
+            borderColor: 'var(--studio-border)',
+          }}
+        >
+          <img
+            src={EMPTY_STATE_MASCOT}
+            alt="Curious companion cat"
+            referrerPolicy="no-referrer"
+            className="w-20 h-20 mx-auto object-contain sticker-outline-safe"
+          />
+          <p className="font-display text-lg font-semibold">No matching build pins</p>
+          <p className="text-sm" style={{ color: 'var(--studio-ink-muted)' }}>
+            Try clearing your search query or switching back to All categories.
+          </p>
+          <button
+            type="button"
+            onClick={onResetSearch}
+            className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold studio-smooth cursor-pointer"
+            style={{
+              backgroundColor: 'var(--studio-accent)',
+              color: 'var(--studio-accent-ink)',
+            }}
+          >
+            <RotateCcw size={13} />
+            <span>Reset Filters</span>
+          </button>
+        </div>
+      ) : (
+        <>
+          {/* Responsive mobile/tablet fallback columns, desktop exact masonry */}
+          <div className="hidden lg:flex items-start w-full" style={{ gap: preferences.cardDensity === 'compact' ? '0.875rem' : '1.25rem' }}>
+            {columns.map((colPins, colIdx) => (
+              <div key={colIdx} className={`flex-1 min-w-0 flex flex-col ${gapClass}`}>
+                {colPins.map((pin) => (
+                  <PinCard
+                    key={pin.id}
+                    pin={pin}
+                    author={makersById[pin.authorId]}
+                    boards={boards}
+                    radiusPreset={preferences.cardRadius}
+                    densityPreset={preferences.cardDensity}
+                    showCaptions={preferences.showCardCaptions}
+                    onOpenPin={onOpenPin}
+                    onToggleLike={onToggleLike}
+                    onQuickSave={onQuickSave}
+                    onOpenMaker={onOpenMaker}
+                  />
+                ))}
+              </div>
+            ))}
+          </div>
+
+          <div className={`grid grid-cols-1 sm:grid-cols-2 lg:hidden ${gapClass}`}>
+            {filteredPins.map((pin) => (
+              <PinCard
+                key={pin.id}
+                pin={pin}
+                author={makersById[pin.authorId]}
+                boards={boards}
+                radiusPreset={preferences.cardRadius}
+                densityPreset={preferences.cardDensity}
+                showCaptions={preferences.showCardCaptions}
+                onOpenPin={onOpenPin}
+                onToggleLike={onToggleLike}
+                onQuickSave={onQuickSave}
+                onOpenMaker={onOpenMaker}
+              />
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
