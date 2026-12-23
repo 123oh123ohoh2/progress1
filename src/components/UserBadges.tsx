@@ -4,6 +4,7 @@ import {
   BookOpen,
   Crown,
   Feather,
+  FlaskConical,
   HeartHandshake,
   ShieldCheck,
   Star,
@@ -130,8 +131,8 @@ export const BADGE_DEFINITIONS: Record<string, BadgeDefinition> = {
     id: 'beta_access',
     label: 'Beta Access',
     description: 'Awarded for early access to beta features of website!',
-    imageUrl: '/assets/aistudio/image_85d40962.png',
-    canDisplayOnName: false,
+    iconColor: '#A855F7',
+    canDisplayOnName: true,
   },
 };
 
@@ -187,6 +188,8 @@ export function renderBadgeVisual(badgeId: string, sizePx = 18): ReactNode {
       return <HeartHandshake {...iconProps} />;
     case 'creator':
       return <Crown {...iconProps} className="shrink-0 fill-current" />;
+    case 'beta_access':
+      return <FlaskConical {...iconProps} />;
     default:
       return <Star {...iconProps} />;
   }

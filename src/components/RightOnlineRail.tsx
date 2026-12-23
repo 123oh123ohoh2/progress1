@@ -180,7 +180,21 @@ export function RightOnlineRail({
                 }
               />
               <div className="min-w-0 flex-1">
-                <div className="text-xs font-medium truncate">{maker.name}</div>
+                <div className="text-xs font-medium truncate flex items-center gap-1.5">
+                  <span className="truncate">{maker.name}</span>
+                  {hasMood && isWatching && watch && (
+                    <span
+                      title={
+                        watch.mediaTitle
+                          ? `Watching "${watch.mediaTitle}" in ${watch.partyTitle}`
+                          : `In Watch Party: ${watch.partyTitle}`
+                      }
+                      className="inline-flex shrink-0"
+                    >
+                      <Tv size={11} style={{ color: 'var(--studio-accent)' }} />
+                    </span>
+                  )}
+                </div>
                 {hasMood && maker.customMood ? (
                   <div
                     className="text-[11px] flex items-center gap-1 min-w-0"

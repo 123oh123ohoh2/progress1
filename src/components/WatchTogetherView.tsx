@@ -53,6 +53,7 @@ interface WatchTogetherViewProps {
   activePartyCode: string;
   messages: WatchChatMessage[];
   participants: WatchParticipant[];
+  participantsByRoom?: Record<string, WatchParticipant[]>;
   onlineMakers: MakerProfile[];
   currentUser: MakerProfile;
   isLiveSession: boolean;
@@ -96,6 +97,7 @@ export function WatchTogetherView({
   activePartyCode,
   messages,
   participants,
+  participantsByRoom = {},
   onlineMakers,
   currentUser,
   isLiveSession,
@@ -168,6 +170,7 @@ export function WatchTogetherView({
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [floating, setFloating] = useState<FloatingReaction[]>([]);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
+  const [viewersOpen, setViewersOpen] = useState(false);
 
   // Create & Join party state
   const [createOpen, setCreateOpen] = useState(false);
@@ -855,6 +858,14 @@ export function WatchTogetherView({
               const currentMedia =
                 party.queue.find((q) => q.id === party.playback.currentItemId) ?? party.queue[0];
               const accent = currentMedia?.accentHex || 'var(--studio-accent)';
+              const partyCodeNorm = normalizeRoomCode(party.code);
+              const roomViewerSet = new Set(
+                (participantsByRoom[partyCodeNorm] || []).map((p) => p.handle.toLowerCase())
+              );
+              if (selected && currentUser.handle) {
+                roomViewerSet.add(currentUser.handle.toLowerCase());
+              }
+              const viewerCount = roomViewerSet.size;
               return (
                 <button
                   key={party.code}
@@ -892,10 +903,15 @@ export function WatchTogetherView({
                       </span>
                     </div>
                     <div
-                      className="text-[11px] font-mono-tabular truncate mt-0.5"
+                      className="flex items-center justify-between gap-2 text-[11px] font-mono-tabular mt-0.5"
                       style={{ color: 'var(--studio-ink-muted)' }}
                     >
-                      @{party.hostHandle} · #{party.code} · {party.queue.length} queued
+                      <span className="truncate min-w-0">
+                        @{party.hostHandle} · #{party.code}
+                      </span>
+                      <span className="shrink-0">
+                        {viewerCount > 0 ? `${viewerCount} watching` : `${party.queue.length} queued`}
+                      </span>
                     </div>
                   </div>
                 </button>
@@ -942,11 +958,77 @@ export function WatchTogetherView({
                   </span>
                 </div>
 
-                <div className="flex items-center gap-2">
-                  <div className="flex items-center gap-1 text-xs font-mono-tabular mr-1" style={{ color: 'var(--studio-ink-muted)' }}>
+                <div className="flex items-center gap-2 relative">
+                  <button
+                    type="button"
+                    onClick={() => setViewersOpen((o) => !o)}
+                    aria-expanded={viewersOpen}
+                    aria-label={`${watcherAvatars.length} watching in room`}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-xs font-mono-tabular mr-0.5 cursor-pointer studio-smooth hover:opacity-90"
+                    style={{
+                      borderColor: viewersOpen ? 'var(--studio-accent)' : 'var(--studio-border)',
+                      color: viewersOpen ? 'var(--studio-accent)' : 'var(--studio-ink-muted)',
+                    }}
+                  >
                     <Users size={13} />
                     <span>{watcherAvatars.length}</span>
-                  </div>
+                  </button>
+
+                  {viewersOpen && (
+                    <div
+                      role="dialog"
+                      aria-label="People in this watch party"
+                      className="absolute right-0 top-full mt-2 w-60 rounded-xl border p-2.5 shadow-xl z-30 space-y-2"
+                      style={{
+                        backgroundColor: 'var(--studio-surface)',
+                        borderColor: 'var(--studio-border)',
+                      }}
+                    >
+                      <div className="flex items-center justify-between px-1">
+                        <span className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--studio-ink-muted)' }}>
+                          In room · {watcherAvatars.length}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setViewersOpen(false)}
+                          aria-label="Close viewers list"
+                          className="p-0.5 rounded opacity-60 hover:opacity-100 cursor-pointer"
+                        >
+                          <X size={12} />
+                        </button>
+                      </div>
+                      <div className="max-h-52 overflow-y-auto studio-scrollbar space-y-1">
+                        {watcherAvatars.map((w) => {
+                          const isRoomHost =
+                            w.handle.toLowerCase() === activeParty.hostHandle.toLowerCase();
+                          const isSelf =
+                            w.handle.toLowerCase() === currentUser.handle.toLowerCase();
+                          return (
+                            <div
+                              key={w.handle}
+                              className="flex items-center gap-2 px-1.5 py-1 rounded-lg"
+                              style={{ backgroundColor: 'var(--studio-surface-muted)' }}
+                            >
+                              <MakerAvatar maker={w} size="xs" showListeningRing={false} />
+                              <div className="min-w-0 flex-1">
+                                <div className="text-xs font-medium truncate">
+                                  {w.name}
+                                  {isSelf ? ' (you)' : ''}
+                                </div>
+                                <div
+                                  className="text-[10px] font-mono-tabular truncate"
+                                  style={{ color: 'var(--studio-ink-muted)' }}
+                                >
+                                  @{w.handle}
+                                  {isRoomHost ? ' · Host' : ''}
+                                </div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
 
                   {onPopOut && activeItem && (
                     <button
@@ -1201,16 +1283,35 @@ export function WatchTogetherView({
                     ))}
                   </div>
 
-                  <div className="flex items-center gap-2 text-xs">
-                    <span style={{ color: 'var(--studio-ink-muted)' }}>In room:</span>
-                    <div className="flex -space-x-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setViewersOpen((o) => !o)}
+                    aria-label={`View ${watcherAvatars.length} people in room`}
+                    className="flex items-center gap-2 text-xs cursor-pointer hover:opacity-90 studio-smooth"
+                  >
+                    <span style={{ color: 'var(--studio-ink-muted)' }}>
+                      In room ({watcherAvatars.length}):
+                    </span>
+                    <div className="flex items-center -space-x-1.5">
                       {watcherAvatars.slice(0, 6).map((w) => (
                         <span key={w.handle} title={`${w.name} (@${w.handle})`}>
                           <MakerAvatar maker={w} size="sm" showListeningRing={false} />
                         </span>
                       ))}
+                      {watcherAvatars.length > 6 && (
+                        <span
+                          className="w-7 h-7 rounded-full border text-[10px] font-mono-tabular font-semibold flex items-center justify-center"
+                          style={{
+                            backgroundColor: 'var(--studio-surface-muted)',
+                            borderColor: 'var(--studio-border)',
+                            color: 'var(--studio-ink)',
+                          }}
+                        >
+                          +{watcherAvatars.length - 6}
+                        </span>
+                      )}
                     </div>
-                  </div>
+                  </button>
                 </div>
               </div>
             </div>

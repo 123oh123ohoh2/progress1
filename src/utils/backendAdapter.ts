@@ -645,7 +645,8 @@ export function mapBackendUserToMaker(
 
   const badgeLabel =
     user.displayBadge ||
-    (user.badges?.find((b) => b !== 'dexterity' && b !== 'beta_access') ?? null);
+    (user.badges?.find((b) => b !== 'dexterity' && b !== 'beta_access') ??
+      (user.badges?.includes('beta_access') ? 'beta_access' : null));
 
   return {
     id: username,

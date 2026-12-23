@@ -11,6 +11,9 @@ import {
   getNextQueueItem,
   normalizeRoomCode,
   parseWatchMediaUrl,
+  pruneStaleParticipants,
+  reconcilePresenceEvent,
+  resolvePresenceEventTimestamp,
   sanitizeQueueItemForSync,
   seedSessionsToDefaultParty,
 } from './watchParty';
@@ -261,3 +264,120 @@ test('encodeWatchInvite and extractWatchInviteFromText round-trip safely', () =>
   assert.equal(plain.cleanText, 'just a regular message');
   assert.equal(plain.watchInvite, undefined);
 });
+
+test('reconcilePresenceEvent hydrates fresh history joins and ignores expired ones', () => {
+  const nowMs = 1_700_000_100_000;
+  const freshJoin = {
+    type: 'presence' as const,
+    eventId: 'pr-1',
+    roomCode: 'studio-lounge',
+    participant: { id: 'u2', name: 'Mina', handle: 'Mina', lastSeenAt: nowMs - 20_000 },
+    leaving: false,
+    ts: nowMs - 20_000,
+  };
+  const expiredJoin = {
+    type: 'presence' as const,
+    eventId: 'pr-2',
+    roomCode: 'studio-lounge',
+    participant: { id: 'u3', name: 'Kai', handle: 'kai', lastSeenAt: nowMs - 120_000 },
+    leaving: false,
+    ts: nowMs - 120_000,
+  };
+
+  const r1 = reconcilePresenceEvent([], {}, freshJoin, { source: 'history', nowMs });
+  assert.equal(r1.list.length, 1);
+  assert.equal(r1.list[0].handle, 'Mina');
+  assert.equal(r1.list[0].lastSeenAt, nowMs - 20_000);
+
+  const r2 = reconcilePresenceEvent(r1.list, r1.lastTsByHandle, expiredJoin, {
+    source: 'history',
+    nowMs,
+  });
+  assert.equal(r2.list.length, 1);
+  assert.equal(r2.list[0].handle, 'Mina');
+});
+
+test('reconcilePresenceEvent prevents older join from resurrecting a departed viewer', () => {
+  const nowMs = 1_700_000_200_000;
+  const leaveEvent = {
+    type: 'presence' as const,
+    eventId: 'pr-leave',
+    roomCode: 'studio-lounge',
+    participant: { id: 'u2', name: 'Mina', handle: 'mina', lastSeenAt: nowMs - 5_000 },
+    leaving: true,
+    ts: nowMs - 5_000,
+  };
+  const olderJoinEvent = {
+    type: 'presence' as const,
+    eventId: 'pr-join-old',
+    roomCode: 'studio-lounge',
+    participant: { id: 'u2', name: 'Mina', handle: 'MINA', lastSeenAt: nowMs - 15_000 },
+    leaving: false,
+    ts: nowMs - 15_000,
+  };
+
+  const afterLeave = reconcilePresenceEvent([], {}, leaveEvent, { source: 'history', nowMs });
+  assert.equal(afterLeave.list.length, 0);
+
+  const afterOlderJoin = reconcilePresenceEvent(
+    afterLeave.list,
+    afterLeave.lastTsByHandle,
+    olderJoinEvent,
+    { source: 'history', nowMs }
+  );
+  assert.equal(afterOlderJoin.list.length, 0);
+
+  // Newer join brings them right back
+  const newerJoin = {
+    ...olderJoinEvent,
+    eventId: 'pr-join-new',
+    ts: nowMs - 1_000,
+    participant: { ...olderJoinEvent.participant, lastSeenAt: nowMs - 1_000 },
+  };
+  const afterRejoin = reconcilePresenceEvent(
+    afterOlderJoin.list,
+    afterOlderJoin.lastTsByHandle,
+    newerJoin,
+    { source: 'history', nowMs }
+  );
+  assert.equal(afterRejoin.list.length, 1);
+});
+
+test('reconcilePresenceEvent prefers server message time and prunes stale participants', () => {
+  const nowMs = Date.parse('2026-12-23T17:00:00.000Z');
+  const skewedClientTs = nowMs - 500_000; // client clock 8+ min behind
+  const serverIso = '2026-12-23T16:59:45.000Z';
+
+  assert.equal(
+    resolvePresenceEventTimestamp(skewedClientTs, serverIso, nowMs),
+    Date.parse(serverIso)
+  );
+
+  const res = reconcilePresenceEvent(
+    [],
+    {},
+    {
+      type: 'presence',
+      eventId: 'pr-srv',
+      roomCode: 'studio-lounge',
+      participant: { id: 'u9', name: 'Devon', handle: 'devon', lastSeenAt: skewedClientTs },
+      leaving: false,
+      ts: skewedClientTs,
+    },
+    { source: 'history', nowMs, messageTimeIso: serverIso }
+  );
+  assert.equal(res.list.length, 1);
+  assert.equal(res.list[0].lastSeenAt, Date.parse(serverIso));
+
+  const pruned = pruneStaleParticipants(
+    [
+      { id: '1', name: 'Old', handle: 'old', lastSeenAt: nowMs - 95_000 },
+      { id: '2', name: 'Fresh', handle: 'fresh', lastSeenAt: nowMs - 10_000 },
+    ],
+    nowMs,
+    90_000
+  );
+  assert.equal(pruned.length, 1);
+  assert.equal(pruned[0].handle, 'fresh');
+});
+

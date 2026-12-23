@@ -1923,7 +1923,14 @@ export default function App() {
     if (byHandle.size === 0) return enrichedMakers;
     return enrichedMakers.map((m) => {
       const watchActivity = byHandle.get(m.handle.toLowerCase());
-      return watchActivity ? { ...m, watchActivity } : m;
+      return watchActivity
+        ? {
+            ...m,
+            online: true,
+            presenceState: m.presenceState === 'offline' ? 'online' : m.presenceState,
+            watchActivity,
+          }
+        : m;
     });
   }, [
     enrichedMakers,
@@ -3638,7 +3645,8 @@ export default function App() {
               activePartyCode={watchParties.activePartyCode}
               messages={watchParties.messages}
               participants={watchParties.participants}
-              onlineMakers={onlineMakers}
+              participantsByRoom={watchParties.participantsByRoom}
+              onlineMakers={makersWithWatchActivity}
               currentUser={me}
               isLiveSession={Boolean(liveUser)}
               latestReaction={watchParties.latestReaction}

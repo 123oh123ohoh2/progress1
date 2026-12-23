@@ -1,5 +1,6 @@
 import type {
   WatchAmbientMode,
+  WatchParticipant,
   WatchParty,
   WatchPlaybackState,
   WatchProtocolEvent,
@@ -11,6 +12,7 @@ export const WATCH_EVENT_PREFIX = '[[wt:v1]]';
 export const DEFAULT_WATCH_PARTY_CODE = 'studio-lounge';
 export const WATCH_LOBBY_ROOM = 'watch-lobby';
 export const WATCH_PARTIES_STORAGE_KEY = 'progress_watch_parties_v1';
+export const WATCH_PARTICIPANT_TTL_MS = 90_000;
 
 const YOUTUBE_ID_RE = /^[A-Za-z0-9_-]{11}$/;
 const DIRECT_VIDEO_EXT_RE = /\.(mp4|webm|ogg|ogv|mov|m4v)(?:$|[?#])/i;
@@ -568,3 +570,128 @@ export function sanitizeQueueItemForSync(item: WatchQueueItem): WatchQueueItem |
   }
   return null;
 }
+
+export function pruneStaleParticipants(
+  list: WatchParticipant[],
+  nowMs = Date.now(),
+  ttlMs = WATCH_PARTICIPANT_TTL_MS
+): WatchParticipant[] {
+  const fresh = list.filter((p) => nowMs - p.lastSeenAt < ttlMs);
+  return fresh.length === list.length ? list : fresh;
+}
+
+export function resolvePresenceEventTimestamp(
+  eventTs: number,
+  messageTimeIso?: string | number | null,
+  fallbackNowMs = Date.now()
+): number {
+  let serverMs = NaN;
+  if (typeof messageTimeIso === 'number' && Number.isFinite(messageTimeIso)) {
+    serverMs = messageTimeIso;
+  } else if (typeof messageTimeIso === 'string' && messageTimeIso.trim()) {
+    const parsed = Date.parse(messageTimeIso);
+    if (Number.isFinite(parsed)) {
+      serverMs = parsed;
+    }
+  }
+  if (Number.isFinite(serverMs)) {
+    return serverMs;
+  }
+  if (Number.isFinite(eventTs) && eventTs > 0) {
+    return eventTs;
+  }
+  return fallbackNowMs;
+}
+
+export function reconcilePresenceEvent(
+  currentList: WatchParticipant[],
+  lastTsByHandle: Record<string, number>,
+  event: Extract<WatchProtocolEvent, { type: 'presence' }>,
+  options: {
+    source: 'local' | 'remote' | 'history';
+    nowMs?: number;
+    ttlMs?: number;
+    messageTimeIso?: string | number | null;
+  }
+): {
+  list: WatchParticipant[];
+  lastTsByHandle: Record<string, number>;
+  changed: boolean;
+} {
+  const nowMs = options.nowMs ?? Date.now();
+  const ttlMs = options.ttlMs ?? WATCH_PARTICIPANT_TTL_MS;
+  const participant = event.participant;
+  const handle = String(participant?.handle || '').trim();
+  const key = handle.toLowerCase();
+
+  if (!key) {
+    const pruned = pruneStaleParticipants(currentList, nowMs, ttlMs);
+    return {
+      list: pruned,
+      lastTsByHandle,
+      changed: pruned !== currentList,
+    };
+  }
+
+  // Use server timestamp for history ordering & TTL so client clock skew cannot drop/resurrect viewers.
+  const orderTs = resolvePresenceEventTimestamp(event.ts, options.messageTimeIso, nowMs);
+  const prevOrderTs = lastTsByHandle[key];
+
+  // Ignore events strictly older than the latest state already processed for this handle.
+  if (typeof prevOrderTs === 'number' && orderTs < prevOrderTs) {
+    const pruned = pruneStaleParticipants(currentList, nowMs, ttlMs);
+    return {
+      list: pruned,
+      lastTsByHandle,
+      changed: pruned !== currentList,
+    };
+  }
+
+  const nextLastTs =
+    typeof prevOrderTs === 'number' && prevOrderTs === orderTs
+      ? lastTsByHandle
+      : { ...lastTsByHandle, [key]: orderTs };
+
+  const withoutTarget = currentList.filter(
+    (item) => item.handle.toLowerCase() !== key && nowMs - item.lastSeenAt < ttlMs
+  );
+
+  // If leaving, remove immediately and record the leave timestamp so older joins don't resurrect them.
+  if (event.leaving) {
+    const changed =
+      withoutTarget.length !== currentList.length || nextLastTs !== lastTsByHandle;
+    return {
+      list: withoutTarget,
+      lastTsByHandle: nextLastTs,
+      changed,
+    };
+  }
+
+  // On live local/remote receipts, anchor TTL to receipt time so slight device clock skew doesn't hide active viewers.
+  const effectiveLastSeen =
+    options.source === 'history' ? Math.min(orderTs, nowMs) : nowMs;
+
+  if (options.source === 'history' && nowMs - effectiveLastSeen >= ttlMs) {
+    const changed =
+      withoutTarget.length !== currentList.length || nextLastTs !== lastTsByHandle;
+    return {
+      list: withoutTarget,
+      lastTsByHandle: nextLastTs,
+      changed,
+    };
+  }
+
+  const nextEntry: WatchParticipant = {
+    id: participant.id || handle,
+    name: participant.name || handle,
+    handle,
+    lastSeenAt: effectiveLastSeen,
+  };
+
+  return {
+    list: [...withoutTarget, nextEntry],
+    lastTsByHandle: nextLastTs,
+    changed: true,
+  };
+}
+

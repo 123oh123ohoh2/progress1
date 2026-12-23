@@ -2576,25 +2576,52 @@ export function ProfileView({
             {/* SETTINGS: BETA */}
             {activeSettingsTab === 'beta' && (
               <div className="space-y-4">
-                <h2 className="font-display text-lg font-semibold">Beta Preview</h2>
+                <div className="flex items-center gap-2">
+                  <h2 className="font-display text-lg font-semibold">Beta Preview</h2>
+                  <span
+                    className="inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full"
+                    style={{
+                      background: 'linear-gradient(135deg, #a78bfa, #60a5fa)',
+                      color: '#ffffff',
+                    }}
+                  >
+                    <FlaskConical size={11} />
+                    <span>Beta</span>
+                  </span>
+                </div>
                 <div
-                  className="p-4 rounded-xl border space-y-2"
+                  className="p-4 rounded-xl border space-y-3"
                   style={{
                     backgroundColor: 'var(--studio-surface-muted)',
                     borderColor: 'var(--studio-border)',
                   }}
                 >
-                  <div className="flex items-center gap-2">
-                    <FlaskConical size={16} className="text-purple-500" />
-                    <span className="text-xs font-semibold">
-                      {isBetaTester ? 'Early tester access enabled' : 'Beta access is invite-only'}
-                    </span>
+                  <div className="flex items-center gap-2.5">
+                    <div
+                      className="w-8 h-8 rounded-lg flex items-center justify-center shrink-0"
+                      style={{
+                        backgroundColor: 'rgba(168, 85, 247, 0.15)',
+                        color: '#A855F7',
+                      }}
+                    >
+                      <FlaskConical size={18} />
+                    </div>
+                    <div>
+                      <div className="text-xs font-semibold flex items-center gap-1.5">
+                        <span>
+                          {isBetaTester
+                            ? 'Early tester & Beta access enabled'
+                            : 'Beta access is invite-only'}
+                        </span>
+                        <DisplayBadgeIcon badgeId="beta_access" size={14} />
+                      </div>
+                      <p className="text-[11px]" style={{ color: 'var(--studio-ink-muted)' }}>
+                        {isBetaTester
+                          ? 'You have access to profile cover banners, experimental Studio views, and the Beta Access badge.'
+                          : 'You need the Beta Access or Early Tester badge to unlock experimental beta features.'}
+                      </p>
+                    </div>
                   </div>
-                  <p className="text-xs" style={{ color: 'var(--studio-ink-muted)' }}>
-                    {isBetaTester
-                      ? 'You have access to profile cover banners and experimental Studio views.'
-                      : 'You need the Early Tester badge to unlock experimental beta features.'}
-                  </p>
                 </div>
               </div>
             )}
