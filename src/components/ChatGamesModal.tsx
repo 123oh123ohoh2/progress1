@@ -1,70 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Gamepad2, RotateCcw, X } from 'lucide-react';
-import type { ChatGameData, SoloGameId } from '../types/studio';
-
-const WYR_PROMPTS: [string, string][] = [
-  ['Always be 10 minutes late', 'Always be 20 minutes early'],
-  ['Give up music forever', 'Give up movies forever'],
-  ['Have no phone for a month', 'Have no internet for a month'],
-  ['Only eat sweet food forever', 'Only eat savory food forever'],
-  ['Be able to fly', 'Be able to be invisible'],
-  ['Live in the past', 'Live in the future'],
-  ['Have unlimited money', 'Have unlimited time'],
-  ['Never have to sleep', 'Always wake up feeling 100% rested'],
-];
-
-const WORD_SEEDS = [
-  'sunshine',
-  'ocean',
-  'chaos',
-  'dream',
-  'fire',
-  'ghost',
-  'neon',
-  'storm',
-  'vintage',
-  'cosmic',
-];
-
-const EMOJI_SEEDS = ['🌙', '🔥', '🌊', '✨', '🎭', '🌈', '🦋', '⚡', '🌸', '🎪'];
+import type { DmTurnGameKind, SoloGameId } from '../types/studio';
 
 export function ChatGamePickerPopover({
   open,
   onClose,
-  onSendChatGame,
+  onStartTurnGame,
   onOpenSoloGame,
 }: {
   open: boolean;
   onClose: () => void;
-  onSendChatGame: (gameData: ChatGameData) => void;
-  onOpenSoloGame: (gameId: SoloGameId) => void;
+  onStartTurnGame?: (kind: DmTurnGameKind) => void;
+  onOpenSoloGame?: (gameId: SoloGameId) => void;
 }) {
   if (!open) return null;
-
-  const triggerChatGame = (kind: ChatGameData['gameType']) => {
-    if (kind === 'wyr') {
-      const pair = WYR_PROMPTS[Math.floor(Math.random() * WYR_PROMPTS.length)];
-      onSendChatGame({
-        gameType: 'wyr',
-        prompt: 'Would you rather…',
-        optionA: pair[0],
-        optionB: pair[1],
-      });
-    } else if (kind === 'word') {
-      const seed = WORD_SEEDS[Math.floor(Math.random() * WORD_SEEDS.length)];
-      onSendChatGame({
-        gameType: 'word',
-        prompt: `Word association — start with: "${seed}"`,
-      });
-    } else {
-      const seed = EMOJI_SEEDS[Math.floor(Math.random() * EMOJI_SEEDS.length)];
-      onSendChatGame({
-        gameType: 'emoji',
-        prompt: `Emoji story — add one emoji each: ${seed}`,
-      });
-    }
-    onClose();
-  };
 
   return (
     <div
@@ -83,7 +32,7 @@ export function ChatGamePickerPopover({
       >
         <div className="flex items-center gap-2 text-xs font-semibold">
           <Gamepad2 size={14} style={{ color: 'var(--studio-accent)' }} />
-          <span>Mini-Games</span>
+          <span>{onStartTurnGame ? '1v1 Games' : 'Mini-Games'}</span>
         </div>
         <button
           type="button"
@@ -96,62 +45,77 @@ export function ChatGamePickerPopover({
       </div>
 
       <div className="p-3 space-y-3 max-h-80 overflow-y-auto studio-scrollbar">
-        <div className="space-y-1">
-          <div
-            className="px-1 text-[10px] font-mono-tabular uppercase tracking-wider font-semibold"
-            style={{ color: 'var(--studio-ink-muted)' }}
-          >
-            Play Together in Chat
-          </div>
-          {(
-            [
-              {
-                id: 'wyr',
-                icon: '🤔',
-                name: 'Would You Rather',
-                desc: 'Pick between two options',
-              },
-              {
-                id: 'word',
-                icon: '💬',
-                name: 'Word Association',
-                desc: 'Start a word chain',
-              },
-              {
-                id: 'emoji',
-                icon: '✨',
-                name: 'Emoji Story',
-                desc: 'Build a story one emoji at a time',
-              },
-            ] as const
-          ).map((g) => (
-            <button
-              key={g.id}
-              type="button"
-              onClick={() => triggerChatGame(g.id)}
-              className="w-full p-2 rounded-xl flex items-center gap-2.5 text-left studio-smooth cursor-pointer hover:opacity-90"
-              style={{ backgroundColor: 'var(--studio-surface-muted)' }}
+        {onStartTurnGame && (
+          <div className="space-y-1">
+            <div
+              className="px-1 text-[10px] font-mono-tabular uppercase tracking-wider font-semibold"
+              style={{ color: 'var(--studio-accent)' }}
             >
-              <span className="text-base leading-none">{g.icon}</span>
-              <span className="min-w-0 flex-1">
-                <span className="block text-xs font-semibold">{g.name}</span>
-                <span
-                  className="block text-[11px]"
-                  style={{ color: 'var(--studio-ink-muted)' }}
-                >
-                  {g.desc}
+              1v1 Turn-Based in DM
+            </div>
+            {(
+              [
+                {
+                  id: 'tictactoe',
+                  icon: '❌',
+                  name: 'Tic-Tac-Toe',
+                  desc: 'Classic 3×3 turn-based match',
+                },
+                {
+                  id: 'connect4',
+                  icon: '🔴',
+                  name: 'Connect 4',
+                  desc: 'Drop discs — first to 4 wins',
+                },
+                {
+                  id: 'rps',
+                  icon: '✊',
+                  name: 'Rock Paper Scissors',
+                  desc: 'Best of 3 secret picks',
+                },
+                {
+                  id: 'elevator',
+                  icon: '🛗',
+                  name: 'The Scary Elevator',
+                  desc: 'Survive 10 haunted floors together',
+                },
+              ] as const
+            ).map((g) => (
+              <button
+                key={g.id}
+                type="button"
+                onClick={() => {
+                  onStartTurnGame(g.id);
+                  onClose();
+                }}
+                className="w-full p-2 rounded-xl flex items-center gap-2.5 text-left studio-smooth cursor-pointer hover:opacity-90 border"
+                style={{
+                  backgroundColor: 'var(--studio-surface-muted)',
+                  borderColor: 'var(--studio-border)',
+                }}
+              >
+                <span className="text-base leading-none">{g.icon}</span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-xs font-semibold">{g.name}</span>
+                  <span
+                    className="block text-[11px]"
+                    style={{ color: 'var(--studio-ink-muted)' }}
+                  >
+                    {g.desc}
+                  </span>
                 </span>
-              </span>
-            </button>
-          ))}
-        </div>
+              </button>
+            ))}
+          </div>
+        )}
 
-        <div className="space-y-1">
-          <div
-            className="px-1 text-[10px] font-mono-tabular uppercase tracking-wider font-semibold"
-            style={{ color: 'var(--studio-ink-muted)' }}
-          >
-            Solo Mini-Games
+        {!onStartTurnGame && onOpenSoloGame && (
+          <div className="space-y-1">
+            <div
+              className="px-1 text-[10px] font-mono-tabular uppercase tracking-wider font-semibold"
+              style={{ color: 'var(--studio-ink-muted)' }}
+            >
+              Solo Mini-Games
           </div>
           {(
             [
@@ -209,7 +173,8 @@ export function ChatGamePickerPopover({
               </span>
             </button>
           ))}
-        </div>
+          </div>
+        )}
       </div>
     </div>
   );

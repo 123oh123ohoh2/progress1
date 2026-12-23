@@ -1,38 +1,111 @@
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type ClipboardEvent,
+  type FormEvent,
+  type ReactNode,
+} from 'react';
 import {
   Bookmark,
   ChevronLeft,
   ChevronRight,
   Heart,
+  ImagePlus,
   Send,
   SmilePlus,
   Trash2,
   X,
 } from 'lucide-react';
 import type { MakerProfile, ProgressPin, SavedBoard } from '../types/studio';
-import { tokenToStickerUrl } from '../utils/backendAdapter';
+import {
+  parseRichMessageSegments,
+  tokenToStickerUrl,
+} from '../utils/backendAdapter';
+import {
+  ChatImageAttachment,
+  ChatImageLightbox,
+  resizeChatImageToDataUrl,
+} from './ChatMessageMedia';
 import { MakerAvatar } from './MakerAvatar';
 import { PinSpecimenVisual } from './PinSpecimenVisual';
 import { StickerPicker } from './StickerPicker';
 import { DisplayBadgeIcon } from './UserBadges';
+import { EmoticonHoverBubble } from './EmoticonHoverBubble';
 
 interface PinDetailModalProps {
   pin: ProgressPin;
   author?: MakerProfile;
+  makersById?: Record<string, MakerProfile>;
   currentUserId?: string;
   boards: SavedBoard[];
   onClose: () => void;
   onToggleLike: (pinId: string) => void;
   onToggleSaveToBoard: (boardId: string, pinId: string) => void;
-  onAddComment: (pinId: string, text: string, stickerUrl?: string) => void;
+  onAddComment: (
+    pinId: string,
+    text: string,
+    stickerUrl?: string,
+    imageUrl?: string
+  ) => void;
   onToggleFollow: (makerId: string) => void;
   onOpenDM: (makerId: string) => void;
   onOpenMaker?: (makerId: string) => void;
   onDeletePin?: (pinId: string) => void;
 }
 
-function renderInlineTokens(text: string): ReactNode[] {
-  const tokenRe = /(:[a-z0-9_]+:|https?:\/\/[^\s<]+)/gi;
+function renderTextAndMentions(
+  chunk: string,
+  keyPrefix: string,
+  onOpenMaker?: (makerId: string) => void
+): ReactNode[] {
+  return parseRichMessageSegments(chunk).map((seg, idx) => {
+    const key = `${keyPrefix}-${idx}`;
+    if (seg.type === 'mention') {
+      if (onOpenMaker) {
+        return (
+          <button
+            key={key}
+            type="button"
+            onClick={() => onOpenMaker(seg.handle)}
+            className="font-medium underline-offset-2 hover:underline cursor-pointer"
+            style={{ color: 'var(--studio-accent)' }}
+          >
+            @{seg.handle}
+          </button>
+        );
+      }
+      return (
+        <span key={key} className="font-medium" style={{ color: 'var(--studio-accent)' }}>
+          @{seg.handle}
+        </span>
+      );
+    }
+    if (seg.type === 'url') {
+      return (
+        <a
+          key={key}
+          href={seg.url}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="underline underline-offset-2 hover:opacity-80 break-all"
+          style={{ color: 'var(--studio-accent)' }}
+        >
+          {seg.url}
+        </a>
+      );
+    }
+    return seg.text;
+  });
+}
+
+function renderInlineTokens(
+  text: string,
+  onOpenMaker?: (makerId: string) => void
+): ReactNode[] {
+  const tokenRe = /:[a-z0-9_]+:/gi;
   const nodes: ReactNode[] = [];
   let lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -40,43 +113,41 @@ function renderInlineTokens(text: string): ReactNode[] {
 
   while ((match = tokenRe.exec(text)) !== null) {
     if (match.index > lastIndex) {
-      nodes.push(text.slice(lastIndex, match.index));
+      nodes.push(
+        ...renderTextAndMentions(
+          text.slice(lastIndex, match.index),
+          `txt-${keyIdx++}`,
+          onOpenMaker
+        )
+      );
     }
     const token = match[0];
-    if (token.startsWith(':') && token.endsWith(':')) {
-      const url = tokenToStickerUrl(token.slice(1, -1));
-      if (url) {
-        nodes.push(
-          <img
-            key={`stk-${keyIdx++}`}
-            src={url}
-            alt={token}
-            referrerPolicy="no-referrer"
-            className="inline-block w-5 h-5 object-contain align-text-bottom mx-0.5"
-          />
-        );
-      } else {
-        nodes.push(token);
-      }
-    } else {
+    const url = tokenToStickerUrl(token.slice(1, -1));
+    if (url) {
       nodes.push(
-        <a
-          key={`lnk-${keyIdx++}`}
-          href={token}
-          target="_blank"
-          rel="noopener noreferrer"
-          className="underline underline-offset-2 hover:opacity-80 break-all"
-          style={{ color: 'var(--studio-accent)' }}
-        >
-          {token}
-        </a>
+        <EmoticonHoverBubble
+          key={`stk-${keyIdx++}`}
+          src={url}
+          token={token}
+          alt={token}
+          className="w-5 h-5 object-contain block"
+          wrapperClassName="inline-flex items-center align-text-bottom mx-0.5"
+        />
       );
+    } else {
+      nodes.push(token);
     }
     lastIndex = match.index + token.length;
   }
 
   if (lastIndex < text.length) {
-    nodes.push(text.slice(lastIndex));
+    nodes.push(
+      ...renderTextAndMentions(
+        text.slice(lastIndex),
+        `txt-${keyIdx++}`,
+        onOpenMaker
+      )
+    );
   }
   return nodes;
 }
@@ -84,6 +155,7 @@ function renderInlineTokens(text: string): ReactNode[] {
 export function PinDetailModal({
   pin,
   author,
+  makersById = {},
   currentUserId = 'me',
   boards,
   onClose,
@@ -95,17 +167,29 @@ export function PinDetailModal({
   onOpenMaker,
   onDeletePin,
 }: PinDetailModalProps) {
+  const makersList = useMemo(() => Object.values(makersById), [makersById]);
   const [commentText, setCommentText] = useState('');
   const [commentSticker, setCommentSticker] = useState<string | undefined>(undefined);
+  const [commentImage, setCommentImage] = useState<string | undefined>(undefined);
+  const [imageBusy, setImageBusy] = useState(false);
+  const [imageError, setImageError] = useState<string | null>(null);
+  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [selectedBoardId, setSelectedBoardId] = useState(boards[0]?.id ?? '');
   const [activeImageIdx, setActiveImageIdx] = useState(0);
   const [brokenUrls, setBrokenUrls] = useState<Record<string, boolean>>({});
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     setActiveImageIdx(0);
     setConfirmDelete(false);
+    setCommentText('');
+    setCommentSticker(undefined);
+    setCommentImage(undefined);
+    setImageError(null);
+    setPickerOpen(false);
+    setLightboxUrl(null);
   }, [pin.id]);
 
   const mediaImages = useMemo(() => {
@@ -121,13 +205,53 @@ export function PinDetailModal({
     }
   }, [activeImageIdx, mediaImages.length]);
 
+  const processCommentImageFile = async (file: File) => {
+    if (!file.type.startsWith('image/')) {
+      setImageError('Please choose an image file.');
+      return;
+    }
+    setImageError(null);
+    setImageBusy(true);
+    try {
+      const dataUrl = await resizeChatImageToDataUrl(file);
+      setCommentImage(dataUrl);
+    } catch {
+      setImageError('Could not read that image.');
+    } finally {
+      setImageBusy(false);
+    }
+  };
+
+  const handleCommentFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (file) {
+      void processCommentImageFile(file);
+    }
+    e.target.value = '';
+  };
+
+  const handleCommentPaste = (e: ClipboardEvent<HTMLInputElement>) => {
+    const items = Array.from(e.clipboardData?.items || []);
+    const imgItem = items.find((item) => item.type.startsWith('image/'));
+    if (imgItem) {
+      const file = imgItem.getAsFile();
+      if (file) {
+        e.preventDefault();
+        void processCommentImageFile(file);
+      }
+    }
+  };
+
   const handleCommentSubmit = (e: FormEvent) => {
     e.preventDefault();
+    if (imageBusy) return;
     const trimmed = commentText.trim();
-    if (!trimmed && !commentSticker) return;
-    onAddComment(pin.id, trimmed, commentSticker);
+    if (!trimmed && !commentSticker && !commentImage) return;
+    onAddComment(pin.id, trimmed, commentSticker, commentImage);
     setCommentText('');
     setCommentSticker(undefined);
+    setCommentImage(undefined);
+    setImageError(null);
     setPickerOpen(false);
   };
 
@@ -143,13 +267,14 @@ export function PinDetailModal({
   const currentGalleryImage = mediaImages[activeImageIdx];
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-black/65 backdrop-blur-xs"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="pin-modal-title"
-      onClick={onClose}
-    >
+    <>
+      <div
+        className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-black/65 backdrop-blur-xs"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="pin-modal-title"
+        onClick={onClose}
+      >
       <div
         className="w-full max-w-5xl max-h-[90vh] rounded-2xl border overflow-hidden grid grid-cols-1 md:grid-cols-12 animate-modal-enter shadow-2xl"
         style={{
@@ -571,41 +696,146 @@ export function PinDetailModal({
                   No notes yet. Share feedback or ask how this was built.
                 </p>
               ) : (
-                <ul className="space-y-3">
-                  {pin.comments.map((comment) => (
-                    <li key={comment.id} className="text-sm">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="font-semibold">@{comment.authorHandle}</span>
-                        <span
-                          className="font-mono-tabular"
-                          style={{ color: 'var(--studio-ink-muted)' }}
+                <ul className="space-y-4">
+                  {pin.comments.map((comment) => {
+                    const commentMaker =
+                      makersById[comment.authorId] ??
+                      makersById[comment.authorHandle] ??
+                      makersList.find(
+                        (m) =>
+                          m.handle.toLowerCase() ===
+                            comment.authorHandle.toLowerCase() ||
+                          m.id === comment.authorId
+                      );
+                    const displayName =
+                      commentMaker?.name ||
+                      comment.authorName ||
+                      comment.authorHandle;
+                    const avatarMaker: Partial<MakerProfile> = commentMaker ?? {
+                      id: comment.authorId,
+                      name: displayName,
+                      handle: comment.authorHandle,
+                      avatarInitials: (displayName || 'MK')
+                        .slice(0, 2)
+                        .toUpperCase(),
+                      avatarColor: '#5B6270',
+                    };
+                    const isPostAuthor =
+                      comment.authorId === pin.authorId ||
+                      Boolean(
+                        author &&
+                          comment.authorHandle.toLowerCase() ===
+                            author.handle.toLowerCase()
+                      );
+                    const roleText =
+                      commentMaker?.role &&
+                      commentMaker.role.trim().toLowerCase() !== 'maker'
+                        ? commentMaker.role.trim()
+                        : null;
+                    const profileTarget =
+                      commentMaker?.handle ||
+                      commentMaker?.id ||
+                      comment.authorHandle;
+                    const canOpenProfile = Boolean(onOpenMaker);
+
+                    return (
+                      <li
+                        key={comment.id}
+                        className="flex items-start gap-2.5 text-sm"
+                        data-testid="post-comment-item"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => onOpenMaker?.(profileTarget)}
+                          disabled={!canOpenProfile}
+                          aria-label={`View profile for ${displayName}`}
+                          className={`shrink-0 mt-0.5 rounded-full ${
+                            canOpenProfile
+                              ? 'cursor-pointer hover:opacity-85 studio-smooth'
+                              : 'cursor-default'
+                          }`}
                         >
-                          {comment.createdAt}
-                        </span>
-                      </div>
-                      {comment.text && (
-                        <p className="mt-0.5 text-[13px] leading-relaxed">
-                          {renderInlineTokens(comment.text)}
-                        </p>
-                      )}
-                      {comment.stickerUrl && (
-                        <div
-                          className="mt-1.5 inline-flex p-1.5 rounded-xl border"
-                          style={{
-                            backgroundColor: 'var(--studio-sticker-bg)',
-                            borderColor: 'var(--studio-border)',
-                          }}
-                        >
-                          <img
-                            src={comment.stickerUrl}
-                            alt="Comment sticker"
-                            referrerPolicy="no-referrer"
-                            className="w-16 h-16 object-contain"
+                          <MakerAvatar
+                            maker={avatarMaker}
+                            size="sm"
+                            showOnlineDot
+                            framed
                           />
+                        </button>
+
+                        <div className="flex-1 min-w-0">
+                          <div className="flex items-baseline justify-between gap-2">
+                            <div className="flex items-center gap-1 min-w-0 flex-wrap">
+                              <button
+                                type="button"
+                                onClick={() => onOpenMaker?.(profileTarget)}
+                                disabled={!canOpenProfile}
+                                className={`font-semibold text-[13px] leading-tight truncate ${
+                                  canOpenProfile
+                                    ? 'hover:underline cursor-pointer'
+                                    : 'cursor-default'
+                                }`}
+                              >
+                                {displayName}
+                              </button>
+                              <DisplayBadgeIcon
+                                badgeId={commentMaker?.displayBadge}
+                                size={13}
+                              />
+                              {isPostAuthor && (
+                                <span
+                                  className="text-[11px] font-semibold"
+                                  style={{ color: 'var(--studio-accent)' }}
+                                >
+                                  · Author
+                                </span>
+                              )}
+                            </div>
+                            <span
+                              className="font-mono-tabular text-[11px] shrink-0"
+                              style={{ color: 'var(--studio-ink-muted)' }}
+                            >
+                              {comment.createdAt}
+                            </span>
+                          </div>
+
+                          <div
+                            className="text-[11px] font-mono-tabular truncate mt-0.5"
+                            style={{ color: 'var(--studio-ink-muted)' }}
+                          >
+                            @{comment.authorHandle}
+                            {roleText ? ` · ${roleText}` : ''}
+                          </div>
+
+                          {comment.text && (
+                            <p className="mt-1 text-[13px] leading-relaxed break-words">
+                              {renderInlineTokens(comment.text, onOpenMaker)}
+                            </p>
+                          )}
+
+                          {comment.stickerUrl && (
+                            <div className="mt-1.5 inline-flex">
+                              <EmoticonHoverBubble
+                                src={comment.stickerUrl}
+                                alt="Comment sticker"
+                                className="w-16 h-16 object-contain sticker-outline-safe block"
+                                wrapperClassName="inline-flex items-center"
+                              />
+                            </div>
+                          )}
+
+                          {comment.imageUrl && (
+                            <div className="mt-1.5">
+                              <ChatImageAttachment
+                                imageUrl={comment.imageUrl}
+                                onOpen={setLightboxUrl}
+                              />
+                            </div>
+                          )}
                         </div>
-                      )}
-                    </li>
-                  ))}
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
             </div>
@@ -617,6 +847,15 @@ export function PinDetailModal({
             className="relative p-3.5 border-t space-y-2"
             style={{ borderColor: 'var(--studio-border)' }}
           >
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              onChange={handleCommentFileChange}
+              className="hidden"
+              data-testid="comment-image-input"
+            />
+
             {pickerOpen && (
               <div className="absolute bottom-full left-3 right-3 mb-2 z-20">
                 <StickerPicker
@@ -631,31 +870,54 @@ export function PinDetailModal({
               </div>
             )}
 
-            {commentSticker && (
-              <div className="flex items-center gap-2">
-                <div
-                  className="inline-flex items-center gap-2 px-2 py-1 rounded-xl border"
-                  style={{
-                    backgroundColor: 'var(--studio-sticker-bg)',
-                    borderColor: 'var(--studio-border)',
-                  }}
-                >
-                  <img
-                    src={commentSticker}
-                    alt="Selected sticker"
-                    referrerPolicy="no-referrer"
-                    className="w-8 h-8 object-contain"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setCommentSticker(undefined)}
-                    aria-label="Remove selected sticker"
-                    className="p-0.5 text-[#181715]/70 hover:text-[#181715] cursor-pointer"
+            {(commentSticker || commentImage) && (
+              <div className="flex flex-wrap items-center gap-3">
+                {commentImage && (
+                  <div
+                    className="relative inline-flex items-center p-1 rounded-xl border"
+                    style={{
+                      backgroundColor: 'var(--studio-surface-muted)',
+                      borderColor: 'var(--studio-border)',
+                    }}
                   >
-                    <X size={13} />
-                  </button>
-                </div>
+                    <img
+                      src={commentImage}
+                      alt="Attached comment preview"
+                      className="w-14 h-14 rounded-lg object-cover block"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setCommentImage(undefined)}
+                      aria-label="Remove attached image"
+                      className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full flex items-center justify-center bg-black/75 text-white hover:bg-black cursor-pointer"
+                    >
+                      <X size={11} />
+                    </button>
+                  </div>
+                )}
+                {commentSticker && (
+                  <div className="relative inline-flex items-center">
+                    <img
+                      src={commentSticker}
+                      alt="Selected sticker"
+                      referrerPolicy="no-referrer"
+                      className="w-11 h-11 object-contain sticker-outline-safe block"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setCommentSticker(undefined)}
+                      aria-label="Remove selected sticker"
+                      className="absolute -top-1 -right-1 w-4 h-4 rounded-full flex items-center justify-center bg-black/75 text-white hover:bg-black cursor-pointer"
+                    >
+                      <X size={10} />
+                    </button>
+                  </div>
+                )}
               </div>
+            )}
+
+            {imageError && (
+              <p className="text-xs text-red-500">{imageError}</p>
             )}
 
             <div className="flex items-center gap-2">
@@ -671,18 +933,33 @@ export function PinDetailModal({
               >
                 <SmilePlus size={16} />
               </button>
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={imageBusy}
+                aria-label="Attach image to comment"
+                data-testid="comment-attach-image-btn"
+                className="p-2 rounded-lg border studio-smooth cursor-pointer shrink-0 disabled:opacity-50"
+                style={{
+                  borderColor: 'var(--studio-border)',
+                  backgroundColor: commentImage ? 'var(--studio-surface-muted)' : 'transparent',
+                }}
+              >
+                <ImagePlus size={16} />
+              </button>
               <input
                 type="text"
                 value={commentText}
                 onChange={(e) => setCommentText(e.target.value)}
-                placeholder="Write a comment..."
+                onPaste={handleCommentPaste}
+                placeholder="Write a comment or paste image..."
                 aria-label="Write a comment"
                 className="flex-1 min-w-0 px-3 py-2 rounded-lg text-sm border bg-transparent focus:outline-none"
                 style={{ borderColor: 'var(--studio-border)' }}
               />
               <button
                 type="submit"
-                disabled={!commentText.trim() && !commentSticker}
+                disabled={imageBusy || (!commentText.trim() && !commentSticker && !commentImage)}
                 aria-label="Post comment"
                 className="p-2 rounded-lg studio-smooth cursor-pointer disabled:opacity-40 shrink-0"
                 style={{
@@ -696,6 +973,11 @@ export function PinDetailModal({
           </form>
         </div>
       </div>
-    </div>
+      </div>
+      <ChatImageLightbox
+        imageUrl={lightboxUrl}
+        onClose={() => setLightboxUrl(null)}
+      />
+    </>
   );
 }

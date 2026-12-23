@@ -8,6 +8,7 @@ interface MakerAvatarProps {
   showOfflineDot?: boolean;
   framed?: boolean;
   showListeningRing?: boolean;
+  simpleStatusDot?: boolean;
   dotBorderColor?: string;
   className?: string;
 }
@@ -44,7 +45,7 @@ const LISTEN_ICON_SIZES: Record<NonNullable<MakerAvatarProps['size']>, number> =
   xl: 24,
 };
 
-function ListeningWaveGlyph({
+function ListeningSpotifyGlyph({
   size,
   cutoutColor,
 }: {
@@ -52,38 +53,36 @@ function ListeningWaveGlyph({
   cutoutColor: string;
 }) {
   const gradId = useId();
+  const pad = size >= 22 ? 2 : 1.5;
   return (
-    <svg
-      width={size}
-      height={size}
-      viewBox="0 0 20 20"
-      fill="none"
-      aria-hidden="true"
-      className="block overflow-visible"
+    <span
+      className="inline-flex items-center justify-center rounded-full"
+      style={{
+        backgroundColor: cutoutColor,
+        padding: pad,
+      }}
     >
-      <defs>
-        <linearGradient id={gradId} x1="0%" y1="100%" x2="100%" y2="0%">
-          <stop offset="0%" stopColor="#16a34a" />
-          <stop offset="42%" stopColor="#22c55e" />
-          <stop offset="100%" stopColor="#86efac" />
-        </linearGradient>
-      </defs>
-      <g
-        fill={cutoutColor}
-        stroke={cutoutColor}
-        strokeWidth="3.2"
-        strokeLinejoin="round"
+      <svg
+        width={size - pad * 2}
+        height={size - pad * 2}
+        viewBox="0 0 24 24"
+        fill="none"
+        aria-hidden="true"
+        className="block"
       >
-        <rect x="3.4" y="6.5" width="3.2" height="7" rx="1.6" />
-        <rect x="8.4" y="3.5" width="3.2" height="13" rx="1.6" />
-        <rect x="13.4" y="5.5" width="3.2" height="9" rx="1.6" />
-      </g>
-      <g fill={`url(#${gradId})`}>
-        <rect x="3.4" y="6.5" width="3.2" height="7" rx="1.6" />
-        <rect x="8.4" y="3.5" width="3.2" height="13" rx="1.6" />
-        <rect x="13.4" y="5.5" width="3.2" height="9" rx="1.6" />
-      </g>
-    </svg>
+        <defs>
+          <linearGradient id={gradId} x1="0%" y1="100%" x2="100%" y2="0%">
+            <stop offset="0%" stopColor="#16a34a" />
+            <stop offset="50%" stopColor="#1DB954" />
+            <stop offset="100%" stopColor="#4ade80" />
+          </linearGradient>
+        </defs>
+        <path
+          d="M12 0C5.4 0 0 5.4 0 12s5.4 12 12 12 12-5.4 12-12S18.66 0 12 0zm5.521 17.34c-.24.359-.66.48-1.021.24-2.82-1.74-6.36-2.101-10.561-1.141-.418.122-.779-.179-.899-.539-.12-.421.18-.78.54-.9 4.56-1.021 8.52-.6 11.64 1.32.42.18.479.659.301 1.02zm1.44-3.3c-.301.42-.841.6-1.262.3-3.239-1.98-8.159-2.58-11.939-1.38-.479.12-1.02-.12-1.14-.6-.12-.48.12-1.021.6-1.141 4.32-1.32 9.719-.66 13.439 1.621.361.181.54.78.302 1.2zm.12-3.36c-3.899-2.34-10.32-2.58-14.037-1.38-.6.181-1.2-.18-1.381-.72-.18-.6.18-1.2.72-1.381 4.26-1.26 11.28-1.02 15.72 1.621.539.3.719 1.02.42 1.56-.301.42-1.021.6-1.442.3z"
+          fill={`url(#${gradId})`}
+        />
+      </svg>
+    </span>
   );
 }
 
@@ -94,15 +93,24 @@ export function MakerAvatar({
   showOfflineDot = false,
   framed = false,
   showListeningRing: showListeningRingProp = true,
+  simpleStatusDot = false,
   dotBorderColor = 'var(--studio-surface)',
   className = '',
 }: MakerAvatarProps) {
   const [imgError, setImgError] = useState(false);
-  const photoUrl = maker?.avatarImageUrl;
+  const photoUrl =
+    maker?.avatarImageUrl ||
+    (!maker?.avatarSticker ? '/assets/aistudio/default_572b07e7.jpg' : undefined);
   const stickerUrl = maker?.avatarSticker;
   const initials = maker?.avatarInitials ?? 'MK';
   const bg = maker?.avatarColor ?? '#444';
   const isOnline = Boolean(maker?.online);
+  const statusLower = (maker?.statusText ?? '').toLowerCase();
+  const isIdle =
+    isOnline &&
+    (maker?.presenceState === 'idle' ||
+      statusLower === 'idle' ||
+      statusLower === 'away');
   const listeningTrack = maker?.listeningActivity?.isPlaying
     ? maker.listeningActivity.trackName
     : null;
@@ -192,6 +200,8 @@ export function MakerAvatar({
 
   const statusLabel = isListening
     ? `Listening to ${listeningTrack}`
+    : isIdle
+    ? 'Idle'
     : isOnline
     ? 'Online'
     : 'Offline';
@@ -201,13 +211,13 @@ export function MakerAvatar({
       {avatarNode}
 
       {shouldRenderDot &&
-        (isListening && LISTEN_ICON_SIZES[size] > 0 ? (
+        (!simpleStatusDot && isListening && LISTEN_ICON_SIZES[size] > 0 ? (
           <span
             className={`absolute ${LISTEN_WAVE_POSITIONS[size]} inline-flex items-center justify-center pointer-events-auto`}
             title={statusLabel}
             aria-label={statusLabel}
           >
-            <ListeningWaveGlyph
+            <ListeningSpotifyGlyph
               size={LISTEN_ICON_SIZES[size]}
               cutoutColor={dotBorderColor}
             />
@@ -218,6 +228,8 @@ export function MakerAvatar({
             style={{
               backgroundColor: isListening
                 ? '#1DB954'
+                : isIdle
+                ? '#F59E0B'
                 : isOnline
                 ? 'var(--studio-online)'
                 : 'color-mix(in srgb, var(--studio-ink-muted) 58%, var(--studio-border))',

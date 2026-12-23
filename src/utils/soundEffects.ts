@@ -28,6 +28,7 @@ const memoryConfig: SoundConfig = {
 
 // Lazy-initialized AudioContext
 let audioCtx: AudioContext | null = null;
+const lastPlayedAtByEffect: Partial<Record<SoundEffectType, number>> = {};
 
 function getAudioContext(): AudioContext | null {
   if (typeof window === 'undefined') return null;
@@ -44,6 +45,14 @@ function getAudioContext(): AudioContext | null {
     }
   }
   return audioCtx;
+}
+
+export function unlockAudioContext(): void {
+  const ctx = getAudioContext();
+  if (!ctx) return;
+  if (ctx.state === 'suspended') {
+    void ctx.resume().catch(() => {});
+  }
 }
 
 /**
@@ -213,6 +222,13 @@ export function playSound(effect: SoundEffectType, force = false): void {
 
   const config = getSoundConfig();
   if (!config.enabled && !force) return;
+
+  if (!force && (effect === 'dm' || effect === 'notification')) {
+    const now = Date.now();
+    const last = lastPlayedAtByEffect[effect] ?? 0;
+    if (now - last < 220) return;
+    lastPlayedAtByEffect[effect] = now;
+  }
 
   switch (effect) {
     case 'send': {

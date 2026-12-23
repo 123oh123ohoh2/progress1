@@ -7,6 +7,7 @@ import {
   MessageSquare,
   Plus,
   SlidersHorizontal,
+  SmilePlus,
   Tv,
   X,
 } from 'lucide-react';
@@ -22,12 +23,17 @@ interface LeftSidebarProps {
   unreadChannels: number;
   me: MakerProfile;
   isLiveSession?: boolean;
+  isDemoMode?: boolean;
   mobileOpen: boolean;
   onCloseMobile: () => void;
   onNavigate: (view: StudioView) => void;
   onOpenComposer: () => void;
   onOpenCustomizer: () => void;
   onOpenAuth?: () => void;
+  canReturnToLive?: boolean;
+  onExitDemo?: () => void;
+  onOpenMoodPicker?: () => void;
+  onClearMood?: () => void;
 }
 
 export function LeftSidebar({
@@ -37,12 +43,17 @@ export function LeftSidebar({
   unreadChannels,
   me,
   isLiveSession = false,
+  isDemoMode = false,
   mobileOpen,
   onCloseMobile,
   onNavigate,
   onOpenComposer,
   onOpenCustomizer,
   onOpenAuth,
+  canReturnToLive = false,
+  onExitDemo,
+  onOpenMoodPicker,
+  onClearMood,
 }: LeftSidebarProps) {
   const navItems: {
     id: StudioView;
@@ -156,53 +167,169 @@ export function LeftSidebar({
         </div>
       </nav>
 
-      {/* Bottom Current User Profile + Optional Sign In */}
+      {/* Bottom Profile or Create Account Card */}
       <div className="mt-4 space-y-2">
-        {!isLiveSession && onOpenAuth && (
-          <button
-            type="button"
-            onClick={() => {
-              onOpenAuth();
-              onCloseMobile();
-            }}
-            className="w-full px-3 py-2 rounded-xl border text-xs font-semibold flex items-center justify-center gap-2 studio-smooth cursor-pointer whitespace-nowrap"
+        {!isLiveSession && !isDemoMode ? (
+          <div
+            className="p-3.5 rounded-2xl border space-y-3 text-center"
             style={{
-              borderColor: 'var(--studio-border)',
               backgroundColor: 'var(--studio-surface-muted)',
-              color: 'var(--studio-ink)',
+              borderColor: 'var(--studio-border)',
             }}
           >
-            <LogIn size={14} />
-            <span>Sign in to Progress</span>
-          </button>
-        )}
-
-        <button
-          type="button"
-          onClick={() => handleSelect('profile')}
-          className="w-full p-2.5 rounded-xl border flex items-center gap-2.5 text-left studio-smooth cursor-pointer"
-          style={{
-            backgroundColor:
-              activeView === 'profile'
-                ? 'var(--studio-surface-muted)'
-                : 'var(--studio-surface)',
-            borderColor: 'var(--studio-border)',
-          }}
-        >
-          <MakerAvatar maker={me} size="md" />
-          <div className="min-w-0 flex-1">
-            <div className="text-xs font-semibold truncate flex items-center">
-              <span className="truncate">{me.name}</span>
-              <DisplayBadgeIcon badgeId={me.displayBadge} size={13} />
+            <div className="flex items-center justify-center">
+              <img
+                src="/assets/aistudio/default_572b07e7.jpg"
+                alt="Default avatar"
+                className="w-12 h-12 rounded-full object-cover border shadow-xs"
+                style={{ borderColor: 'var(--studio-border)' }}
+              />
             </div>
-            <div
-              className="text-[11px] font-mono-tabular truncate"
-              style={{ color: 'var(--studio-ink-muted)' }}
-            >
-              @{me.handle} · {me.streakDays}d streak
+            <div className="space-y-1">
+              <div className="font-display text-xs font-semibold">Join Progress</div>
+              <div
+                className="text-[11px] leading-relaxed"
+                style={{ color: 'var(--studio-ink-muted)' }}
+              >
+                Create an account or sign in to post, chat, and build.
+              </div>
+            </div>
+            <div className="space-y-1.5 pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  onOpenAuth?.();
+                  onCloseMobile();
+                }}
+                className="w-full py-2 px-3 rounded-xl text-xs font-semibold studio-smooth cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--studio-accent)',
+                  color: 'var(--studio-accent-ink)',
+                }}
+              >
+                Create Account
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onOpenAuth?.();
+                  onCloseMobile();
+                }}
+                className="w-full py-1.5 px-3 rounded-xl border text-[11px] font-medium studio-smooth cursor-pointer"
+                style={{
+                  borderColor: 'var(--studio-border)',
+                  backgroundColor: 'var(--studio-surface)',
+                  color: 'var(--studio-ink)',
+                }}
+              >
+                Sign In
+              </button>
             </div>
           </div>
-        </button>
+        ) : (
+          <>
+            {isDemoMode && canReturnToLive && onExitDemo && (
+              <button
+                type="button"
+                onClick={() => {
+                  onExitDemo();
+                  onCloseMobile();
+                }}
+                className="w-full px-3 py-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-2 studio-smooth cursor-pointer whitespace-nowrap mb-2"
+                style={{
+                  backgroundColor: 'var(--studio-accent)',
+                  color: 'var(--studio-accent-ink)',
+                }}
+              >
+                <LogIn size={14} />
+                <span>Back to live site</span>
+              </button>
+            )}
+
+            {onOpenMoodPicker && me.online && (
+              <div
+                className="w-full rounded-xl border flex items-center gap-1 overflow-hidden"
+                style={{
+                  backgroundColor: me.customMood
+                    ? 'var(--studio-surface-muted)'
+                    : 'var(--studio-surface)',
+                  borderColor: 'var(--studio-border)',
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenMoodPicker();
+                    onCloseMobile();
+                  }}
+                  aria-label={me.customMood ? 'Edit custom status mood' : 'Set custom status mood'}
+                  className="flex-1 min-w-0 px-2.5 py-2 flex items-center gap-2 text-left text-xs studio-smooth cursor-pointer hover:opacity-85"
+                >
+                  {me.customMood?.stickerUrl ? (
+                    <img
+                      src={me.customMood.stickerUrl}
+                      alt=""
+                      referrerPolicy="no-referrer"
+                      className="w-4 h-4 object-contain shrink-0"
+                    />
+                  ) : (
+                    <SmilePlus
+                      size={14}
+                      className="shrink-0"
+                      style={{ color: 'var(--studio-accent)' }}
+                    />
+                  )}
+                  <span
+                    className="truncate font-medium"
+                    style={{
+                      color: me.customMood ? 'var(--studio-ink)' : 'var(--studio-ink-muted)',
+                    }}
+                  >
+                    {me.customMood ? me.customMood.text || 'Mood set' : 'Set status mood...'}
+                  </span>
+                </button>
+                {me.customMood && onClearMood && (
+                  <button
+                    type="button"
+                    onClick={onClearMood}
+                    aria-label="Clear status mood"
+                    title="Clear status"
+                    className="p-2 opacity-60 hover:opacity-100 cursor-pointer shrink-0"
+                  >
+                    <X size={12} />
+                  </button>
+                )}
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => handleSelect('profile')}
+              className="w-full p-2.5 rounded-xl border flex items-center gap-2.5 text-left studio-smooth cursor-pointer"
+              style={{
+                backgroundColor:
+                  activeView === 'profile'
+                    ? 'var(--studio-surface-muted)'
+                    : 'var(--studio-surface)',
+                borderColor: 'var(--studio-border)',
+              }}
+            >
+              <MakerAvatar maker={me} size="md" showOnlineDot />
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-semibold truncate flex items-center">
+                  <span className="truncate">{me.name}</span>
+                  <DisplayBadgeIcon badgeId={me.displayBadge} size={13} />
+                </div>
+                <div
+                  className="text-[11px] font-mono-tabular truncate"
+                  style={{ color: 'var(--studio-ink-muted)' }}
+                >
+                  @{me.handle} · {me.streakDays}d streak
+                </div>
+              </div>
+            </button>
+          </>
+        )}
       </div>
     </div>
   );

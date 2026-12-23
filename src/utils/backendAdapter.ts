@@ -1,4 +1,6 @@
 import { STUDIO_STICKERS } from '../data/stickers';
+import { extractDmGameFromText } from './dmGames';
+import { extractWatchInviteFromText } from './watchParty';
 import type {
   ChannelMessage,
   ChatChannel,
@@ -32,10 +34,18 @@ export interface BackendUser {
   displayBadge?: string | null;
   streak?: number;
   adminRole?: string;
-  lastActive?: string;
-  last_active?: string;
-  lastSeen?: string;
-  last_seen?: string;
+  lastActive?: string | number | null;
+  last_active?: string | number | null;
+  lastSeen?: string | number | null;
+  last_seen?: string | number | null;
+  lastActiveAt?: string | number | null;
+  last_active_at?: string | number | null;
+  lastSeenAt?: string | number | null;
+  last_seen_at?: string | number | null;
+  lastOnline?: string | number | null;
+  last_online?: string | number | null;
+  seenAt?: string | number | null;
+  seen_at?: string | number | null;
   spotifyAccount?: { connected?: boolean; displayName?: string };
   robloxAccount?: { connected?: boolean; robloxUsername?: string };
 }
@@ -114,6 +124,10 @@ export interface BackendNotification {
   actor?: string;
   postId?: string;
   postTitle?: string;
+  room?: string;
+  channel?: string;
+  messageId?: string;
+  partyCode?: string;
   body?: string;
   time?: string;
   seen?: boolean;
@@ -179,6 +193,73 @@ export function extractStickerFromText(rawText?: string | null): {
     cleanText: cleaned,
     stickerUrl: foundStickerUrl,
   };
+}
+
+export function resolveReactionEmoticon(reactionKey: string): {
+  isEmoticon: boolean;
+  token: string;
+  url?: string;
+  label: string;
+} {
+  const raw = String(reactionKey || '').trim();
+  if (!raw) {
+    return { isEmoticon: false, token: '', label: '' };
+  }
+  const colonMatch = raw.match(/^:([a-z0-9_]+):$/i);
+  if (colonMatch) {
+    const url = tokenToStickerUrl(colonMatch[1]);
+    if (url) {
+      const sticker = STUDIO_STICKERS.find((s) => s.url === url);
+      return {
+        isEmoticon: true,
+        token: `:${getStickerTokenId(sticker?.id || colonMatch[1])}:`,
+        url,
+        label: sticker?.label || colonMatch[1],
+      };
+    }
+  }
+  const directById = tokenToStickerUrl(raw);
+  if (directById) {
+    const sticker = STUDIO_STICKERS.find((s) => s.url === directById);
+    return {
+      isEmoticon: true,
+      token: `:${getStickerTokenId(sticker?.id || raw)}:`,
+      url: directById,
+      label: sticker?.label || raw,
+    };
+  }
+  const byUrl = STUDIO_STICKERS.find((s) => s.url === raw);
+  if (byUrl) {
+    return {
+      isEmoticon: true,
+      token: `:${getStickerTokenId(byUrl.id)}:`,
+      url: byUrl.url,
+      label: byUrl.label,
+    };
+  }
+  return {
+    isEmoticon: false,
+    token: raw,
+    label: raw,
+  };
+}
+
+export function toggleMessageReactionList(
+  reactions: { emoji: string; count: number; reacted: boolean }[] = [],
+  emoji: string
+): { emoji: string; count: number; reacted: boolean }[] {
+  const found = reactions.find((r) => r.emoji === emoji);
+  if (!found) {
+    return [...reactions, { emoji, count: 1, reacted: true }];
+  }
+  const nextReacted = !found.reacted;
+  const nextCount = found.count + (nextReacted ? 1 : -1);
+  if (nextCount <= 0) {
+    return reactions.filter((r) => r.emoji !== emoji);
+  }
+  return reactions.map((r) =>
+    r.emoji === emoji ? { ...r, count: nextCount, reacted: nextReacted } : r
+  );
 }
 
 export function encodeStickerMessage(text: string, stickerUrl?: string): string {
@@ -512,6 +593,27 @@ export function normalizeBackendCategory(
   return 'random';
 }
 
+export function normalizePresenceStatus(
+  raw: unknown
+): 'online' | 'idle' | 'offline' {
+  if (raw === true) return 'online';
+  if (typeof raw !== 'string') return 'offline';
+  const norm = raw.trim().toLowerCase();
+  if (
+    norm === 'online' ||
+    norm === 'active' ||
+    norm === 'active now' ||
+    norm === 'busy' ||
+    norm === 'dnd'
+  ) {
+    return 'online';
+  }
+  if (norm === 'idle' || norm === 'away') {
+    return 'idle';
+  }
+  return 'offline';
+}
+
 export function mapBackendUserToMaker(
   user: BackendUser,
   currentUser: BackendUser | null,
@@ -525,14 +627,25 @@ export function mapBackendUserToMaker(
       ? `${words[0][0]}${words[1][0]}`.toUpperCase()
       : displayName.slice(0, 2).toUpperCase() || 'MK';
 
-  const status = onlineStatuses[username] || (currentUser?.username === username ? 'online' : 'offline');
+  const usernameLower = username.toLowerCase();
+  const matchedStatus =
+    onlineStatuses[username] ??
+    Object.entries(onlineStatuses).find(([k]) => k.toLowerCase() === usernameLower)?.[1];
+  const isSelf = Boolean(
+    currentUser?.username && currentUser.username.toLowerCase() === usernameLower
+  );
+  const status = normalizePresenceStatus(
+    matchedStatus !== undefined ? matchedStatus : isSelf ? 'online' : 'offline'
+  );
   const online = status === 'online' || status === 'idle';
-  const isFollowing = Boolean(currentUser?.following?.includes(username));
+  const isFollowing = Boolean(
+    currentUser?.following?.some((f) => f.toLowerCase() === usernameLower)
+  );
   const h = hashString(username);
 
   const badgeLabel =
     user.displayBadge ||
-    (user.badges && user.badges.length > 0 ? user.badges[0] : null);
+    (user.badges?.find((b) => b !== 'dexterity' && b !== 'beta_access') ?? null);
 
   return {
     id: username,
@@ -550,8 +663,10 @@ export function mapBackendUserToMaker(
     bio: user.bio?.trim() || 'Building and logging progress in public.',
     streakDays: typeof user.streak === 'number' ? user.streak : 0,
     online,
+    presenceState:
+      status === 'online' ? 'online' : status === 'idle' ? 'idle' : 'offline',
     statusText:
-      status === 'online' ? 'active now' : status === 'idle' ? 'away' : 'offline',
+      status === 'online' ? 'active now' : status === 'idle' ? 'idle' : 'offline',
     following: isFollowing,
     followers: user.followers ?? [],
     followingHandles: user.following ?? [],
@@ -566,7 +681,7 @@ export function mapBackendUserToMaker(
     email: user.email ?? null,
     emailNotifications: user.emailNotifications,
     adminRole: user.adminRole,
-    lastActive: user.lastActive || user.last_active || user.lastSeen || user.last_seen,
+    lastActive: extractBackendLastActive(user),
     spotifyAccount: user.spotifyAccount,
     robloxAccount: user.robloxAccount,
   };
@@ -653,7 +768,8 @@ export function mapBackendCommentToPinComment(
     authorName: author?.name ?? comment.author,
     authorHandle: comment.author,
     text: cleanText,
-    stickerUrl: stickerUrl || comment.image || undefined,
+    stickerUrl: stickerUrl || undefined,
+    imageUrl: comment.image || undefined,
     createdAt: formatRelativeTime(comment.time),
   };
 }
@@ -684,7 +800,9 @@ export function mapBackendMessageToChannelMessage(
   msg: BackendChatMessage,
   currentUsername: string | null
 ): ChannelMessage {
-  const { cleanText, stickerUrl } = extractStickerFromText(msg.body);
+  const { cleanText: textWithoutGame, dmGame } = extractDmGameFromText(msg.body);
+  const { cleanText: textWithoutInvite, watchInvite } = extractWatchInviteFromText(textWithoutGame);
+  const { cleanText, stickerUrl } = extractStickerFromText(textWithoutInvite);
   const reactions = Object.entries(msg.reactions || {}).map(([emoji, users]) => ({
     emoji,
     count: users.length,
@@ -698,15 +816,156 @@ export function mapBackendMessageToChannelMessage(
     channelId: msg.room,
     authorId: msg.author,
     text: cleanText,
-    msgType: resolveMessageType(msg.msgType || msg.type, songData, gameData),
+    msgType: dmGame ? 'game' : resolveMessageType(msg.msgType || msg.type, songData, gameData),
     stickerUrl,
     imageUrl: msg.image || undefined,
     replyTo: msg.replyTo || undefined,
     songData,
     gameData,
+    watchInvite,
+    dmGame,
     createdAt: formatClockTime(msg.time),
     reactions,
   };
+}
+
+function inferDmParticipant(
+  room: string,
+  currentUsername?: string | null,
+  explicitWith?: string | null
+): string {
+  if (explicitWith && explicitWith.trim()) {
+    return explicitWith.trim();
+  }
+  const meLower = currentUsername?.trim().toLowerCase() ?? '';
+  const parts = room
+    .replace(/^dm:/i, '')
+    .split(':')
+    .map((p) => p.trim())
+    .filter(Boolean);
+  if (meLower) {
+    const other = parts.find((p) => p.toLowerCase() !== meLower);
+    if (other) return other;
+  }
+  return parts[0] || '';
+}
+
+function resolvePeerReadIso(
+  conv: BackendConversation,
+  peerLower: string | null,
+  meLower: string | null
+): string | undefined {
+  if (conv.peerLastReadAt) return conv.peerLastReadAt;
+  if (!conv.lastReadBy) return undefined;
+  if (peerLower) {
+    const match = Object.entries(conv.lastReadBy).find(
+      ([u]) => u.toLowerCase() === peerLower
+    )?.[1];
+    if (match) return match;
+  }
+  if (meLower) {
+    return Object.entries(conv.lastReadBy).find(
+      ([u]) => u.toLowerCase() !== meLower
+    )?.[1];
+  }
+  return undefined;
+}
+
+function mapSingleBackendDmMessage(
+  m: BackendChatMessage,
+  meLower: string | null,
+  peerReadIso: string | undefined,
+  peerReadMs: number
+): DirectMessage {
+  const { cleanText: textWithoutGame, dmGame } = extractDmGameFromText(m.body);
+  const { cleanText: textWithoutInvite, watchInvite } =
+    extractWatchInviteFromText(textWithoutGame);
+  const { cleanText, stickerUrl } = extractStickerFromText(textWithoutInvite);
+  const songData = m.songData || undefined;
+  const gameData = m.gameData || undefined;
+  const authorLower = m.author?.toLowerCase() ?? '';
+  const readers = [
+    ...(Array.isArray(m.readBy) ? m.readBy : []),
+    ...(Array.isArray(m.seenBy) ? m.seenBy : []),
+  ];
+  const readByOthers = readers.some((u) => {
+    const uLower = String(u || '').toLowerCase();
+    if (!uLower) return false;
+    return meLower ? uLower !== meLower : uLower !== authorLower;
+  });
+  const msgMs = m.time ? Date.parse(m.time) : Number.NaN;
+  const seenByCursor =
+    !Number.isNaN(peerReadMs) && !Number.isNaN(msgMs) && peerReadMs >= msgMs;
+  const rawSeenAt =
+    m.seenAt || m.readAt || (seenByCursor ? peerReadIso : undefined);
+  const reactions = Object.entries(m.reactions || {}).map(([emoji, users]) => ({
+    emoji,
+    count: users.length,
+    reacted: meLower ? users.some((u) => String(u).toLowerCase() === meLower) : false,
+  }));
+  return {
+    id: m.id,
+    senderId: m.author,
+    text: cleanText,
+    msgType: dmGame
+      ? 'game'
+      : resolveMessageType(m.msgType || m.type, songData, gameData),
+    stickerUrl,
+    imageUrl: m.image || undefined,
+    replyTo: m.replyTo || undefined,
+    songData,
+    gameData,
+    watchInvite,
+    dmGame,
+    seenByPeer: Boolean(
+      m.seen || m.isRead || m.read || readByOthers || seenByCursor
+    ),
+    seenAt: rawSeenAt ? formatClockTime(rawSeenAt) : undefined,
+    deliveryStatus: 'sent',
+    reactions,
+    createdAt: formatClockTime(m.time),
+    createdAtIso: m.time || undefined,
+  };
+}
+
+function applyPeerReplyReadInference(
+  messages: DirectMessage[],
+  meLower: string | null
+): DirectMessage[] {
+  if (!meLower || messages.length === 0) return messages;
+  let lastPeerIdx = -1;
+  let lastPeerTime = '';
+  let lastPeerMs = Number.NaN;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const senderLower = messages[i].senderId?.toLowerCase() ?? '';
+    if (senderLower && senderLower !== meLower && senderLower !== 'me') {
+      lastPeerIdx = i;
+      lastPeerTime = messages[i].createdAtIso || messages[i].createdAt || '';
+      lastPeerMs = messages[i].createdAtIso
+        ? Date.parse(messages[i].createdAtIso!)
+        : Number.NaN;
+      break;
+    }
+  }
+  if (lastPeerIdx <= 0) return messages;
+
+  let changed = false;
+  const next = messages.map((m, idx) => {
+    const senderLower = m.senderId?.toLowerCase() ?? '';
+    const isMine = senderLower === meLower || senderLower === 'me';
+    if (!isMine || m.seenByPeer || idx >= lastPeerIdx) return m;
+    const myMs = m.createdAtIso ? Date.parse(m.createdAtIso) : Number.NaN;
+    if (!Number.isNaN(myMs) && !Number.isNaN(lastPeerMs) && myMs > lastPeerMs) {
+      return m;
+    }
+    changed = true;
+    return {
+      ...m,
+      seenByPeer: true,
+      seenAt: m.seenAt || (lastPeerTime ? formatClockTime(lastPeerTime) : undefined),
+    };
+  });
+  return changed ? next : messages;
 }
 
 export function mapBackendConversationToDmThread(
@@ -715,69 +974,94 @@ export function mapBackendConversationToDmThread(
   currentUsername?: string | null
 ): DirectThread {
   const meLower = currentUsername?.toLowerCase() ?? null;
-  const peerLower = conv.with?.toLowerCase() ?? null;
-  const peerReadIso =
-    conv.peerLastReadAt ||
-    (peerLower && conv.lastReadBy
-      ? Object.entries(conv.lastReadBy).find(([u]) => u.toLowerCase() === peerLower)?.[1]
-      : undefined);
+  const participantId = inferDmParticipant(conv.room, currentUsername, conv.with);
+  const peerLower = participantId ? participantId.toLowerCase() : null;
+  const peerReadIso = resolvePeerReadIso(conv, peerLower, meLower);
   const peerReadMs = peerReadIso ? Date.parse(peerReadIso) : Number.NaN;
 
-  const mappedMessages: DirectMessage[] = messages.map((m) => {
-    const { cleanText, stickerUrl } = extractStickerFromText(m.body);
-    const songData = m.songData || undefined;
-    const gameData = m.gameData || undefined;
-    const authorLower = m.author?.toLowerCase() ?? '';
-    const readers = [
-      ...(Array.isArray(m.readBy) ? m.readBy : []),
-      ...(Array.isArray(m.seenBy) ? m.seenBy : []),
-    ];
-    const readByOthers = readers.some((u) => {
-      const uLower = String(u || '').toLowerCase();
-      if (!uLower) return false;
-      return meLower ? uLower !== meLower : uLower !== authorLower;
-    });
-    const msgMs = m.time ? Date.parse(m.time) : Number.NaN;
-    const seenByCursor =
-      !Number.isNaN(peerReadMs) &&
-      !Number.isNaN(msgMs) &&
-      peerReadMs >= msgMs;
-    const rawSeenAt = m.seenAt || m.readAt || (seenByCursor ? peerReadIso : undefined);
-    return {
-      id: m.id,
-      senderId: m.author,
-      text: cleanText,
-      msgType: resolveMessageType(m.msgType || m.type, songData, gameData),
-      stickerUrl,
-      imageUrl: m.image || undefined,
-      replyTo: m.replyTo || undefined,
-      songData,
-      gameData,
-      seenByPeer: Boolean(m.seen || m.isRead || m.read || readByOthers || seenByCursor),
-      seenAt: rawSeenAt ? formatClockTime(rawSeenAt) : undefined,
-      createdAt: formatClockTime(m.time),
-    };
-  });
+  let mappedMessages: DirectMessage[] = messages.map((m) =>
+    mapSingleBackendDmMessage(m, meLower, peerReadIso, peerReadMs)
+  );
+  mappedMessages = applyPeerReplyReadInference(mappedMessages, meLower);
 
   if (mappedMessages.length === 0 && conv.lastMessage) {
-    const { cleanText, stickerUrl } = extractStickerFromText(conv.lastMessage.body);
+    const { cleanText: textWithoutGame, dmGame } = extractDmGameFromText(
+      conv.lastMessage.body
+    );
+    const { cleanText: textWithoutInvite, watchInvite } =
+      extractWatchInviteFromText(textWithoutGame);
+    const { cleanText, stickerUrl } = extractStickerFromText(textWithoutInvite);
+    const stubTime = conv.lastMessage.time;
+    const stubMs = stubTime ? Date.parse(stubTime) : Number.NaN;
+    const stubSeenByCursor =
+      !Number.isNaN(peerReadMs) && !Number.isNaN(stubMs) && peerReadMs >= stubMs;
     mappedMessages.push({
       id: conv.lastMessage.id || `last-${conv.room}`,
-      senderId: conv.lastMessage.author || conv.with,
+      senderId: conv.lastMessage.author || participantId,
       text: cleanText,
+      msgType: dmGame ? 'game' : undefined,
       stickerUrl,
+      watchInvite,
+      dmGame,
       imageUrl: conv.lastMessage.image || undefined,
+      seenByPeer: stubSeenByCursor,
+      seenAt: stubSeenByCursor && peerReadIso ? formatClockTime(peerReadIso) : undefined,
+      deliveryStatus: 'sent',
       createdAt: formatClockTime(conv.lastMessage.time),
+      createdAtIso: conv.lastMessage.time || undefined,
     });
   }
 
+  const newest = mappedMessages[mappedMessages.length - 1];
+  const newestIsFromMe = Boolean(
+    meLower &&
+      newest &&
+      (newest.senderId.toLowerCase() === meLower ||
+        newest.senderId.toLowerCase() === 'me')
+  );
+
   return {
     id: conv.room,
-    participantId: conv.with,
-    unreadCount: conv.unreadCount ?? 0,
+    participantId,
+    unreadCount: newestIsFromMe ? 0 : (conv.unreadCount ?? 0),
     lastReadAt: conv.lastReadAt ? formatClockTime(conv.lastReadAt) : undefined,
     messages: mappedMessages,
   };
+}
+
+function isSameOptimisticContent(a: DirectMessage, b: DirectMessage): boolean {
+  return (
+    a.text.trim() === b.text.trim() &&
+    (a.stickerUrl || '') === (b.stickerUrl || '') &&
+    (a.imageUrl || '') === (b.imageUrl || '') &&
+    (a.dmGame?.gameId || '') === (b.dmGame?.gameId || '') &&
+    (a.watchInvite?.partyCode || '') === (b.watchInvite?.partyCode || '') &&
+    (a.songData?.spotifyUrl || a.songData?.name || '') ===
+      (b.songData?.spotifyUrl || b.songData?.name || '') &&
+    (a.gameData?.prompt || '') === (b.gameData?.prompt || '')
+  );
+}
+
+export function sortDmThreadsByRecency(threads: DirectThread[]): DirectThread[] {
+  if (threads.length <= 1) return threads;
+  const decorated = threads.map((t, idx) => {
+    const last = t.messages[t.messages.length - 1];
+    const ms = last?.createdAtIso ? parsePresenceTimestampMs(last.createdAtIso) : Number.NaN;
+    return { t, idx, ms: Number.isNaN(ms) ? 0 : ms };
+  });
+  let sortedAlready = true;
+  for (let i = 1; i < decorated.length; i++) {
+    if (decorated[i].ms > decorated[i - 1].ms) {
+      sortedAlready = false;
+      break;
+    }
+  }
+  if (sortedAlready) return threads;
+  decorated.sort((a, b) => {
+    if (b.ms !== a.ms) return b.ms - a.ms;
+    return a.idx - b.idx;
+  });
+  return decorated.map((d) => d.t);
 }
 
 export function mergeDmThreadReadState(
@@ -786,32 +1070,608 @@ export function mergeDmThreadReadState(
 ): DirectThread {
   if (!existing) return incoming;
   const existingById = new Map(existing.messages.map((m) => [m.id, m]));
+  const matchedIds = new Set<string>();
+  let lastMatchedExistingIdx = -1;
   const mergedMessages = incoming.messages.map((m) => {
-    const prev = existingById.get(m.id);
+    let prev = existingById.get(m.id);
+    if (!prev) {
+      prev = existing.messages.find(
+        (candidate) =>
+          !matchedIds.has(candidate.id) &&
+          candidate.deliveryStatus === 'sending' &&
+          candidate.senderId.toLowerCase() === m.senderId.toLowerCase() &&
+          isSameOptimisticContent(candidate, m)
+      );
+    }
+    if (prev) {
+      matchedIds.add(prev.id);
+      const exIdx = existing.messages.indexOf(prev);
+      if (exIdx > lastMatchedExistingIdx) lastMatchedExistingIdx = exIdx;
+    }
     if (!prev) return m;
     const seenByPeer = Boolean(m.seenByPeer || prev.seenByPeer);
+    const reactions =
+      m.reactions && m.reactions.length > 0 ? m.reactions : prev.reactions;
     return {
       ...m,
       seenByPeer,
       seenAt: m.seenAt || prev.seenAt,
+      deliveryStatus: m.deliveryStatus ?? prev.deliveryStatus ?? 'sent',
+      ...(reactions && reactions.length > 0 ? { reactions } : {}),
     };
+  });
+  const newestIncoming = incoming.messages[incoming.messages.length - 1];
+  const newestIncomingMs = newestIncoming?.createdAtIso
+    ? Date.parse(newestIncoming.createdAtIso)
+    : Number.NaN;
+  const trailingExisting = existing.messages.filter((m, idx) => {
+    if (matchedIds.has(m.id)) return false;
+    if (m.deliveryStatus === 'sending' || m.deliveryStatus === 'failed') return true;
+    if (m.id.startsWith('last-')) return false;
+    if (idx > lastMatchedExistingIdx && m.createdAtIso) {
+      const ms = Date.parse(m.createdAtIso);
+      if (!Number.isNaN(ms) && (Number.isNaN(newestIncomingMs) || ms >= newestIncomingMs)) {
+        return true;
+      }
+    }
+    return false;
   });
   return {
     ...incoming,
+    participantId: existing.participantId || incoming.participantId,
     lastReadAt: incoming.lastReadAt || existing.lastReadAt,
-    messages: mergedMessages,
+    messages:
+      trailingExisting.length > 0
+        ? [...mergedMessages, ...trailingExisting]
+        : mergedMessages,
   };
 }
 
+export function markOptimisticDmMessageFailed(
+  threads: DirectThread[],
+  room: string,
+  tempId: string,
+  errorText = 'Not sent'
+): DirectThread[] {
+  const roomLower = room.toLowerCase();
+  let changed = false;
+  const next = threads.map((t) => {
+    if (t.id.toLowerCase() !== roomLower) return t;
+    let threadChanged = false;
+    const nextMsgs = t.messages.map((m) => {
+      if (m.id !== tempId) return m;
+      if (m.deliveryStatus === 'failed' && m.errorText === errorText) return m;
+      threadChanged = true;
+      changed = true;
+      return {
+        ...m,
+        deliveryStatus: 'failed' as const,
+        errorText,
+        seenByPeer: false,
+      };
+    });
+    return threadChanged ? { ...t, messages: nextMsgs } : t;
+  });
+  return changed ? next : threads;
+}
+
+export function retryOptimisticDmMessage(
+  threads: DirectThread[],
+  room: string,
+  tempId: string
+): DirectThread[] {
+  const roomLower = room.toLowerCase();
+  let changed = false;
+  const next = threads.map((t) => {
+    if (t.id.toLowerCase() !== roomLower) return t;
+    let threadChanged = false;
+    const nextMsgs = t.messages.map((m) => {
+      if (m.id !== tempId) return m;
+      threadChanged = true;
+      changed = true;
+      return {
+        ...m,
+        deliveryStatus: 'sending' as const,
+        errorText: undefined,
+      };
+    });
+    return threadChanged ? { ...t, messages: nextMsgs } : t;
+  });
+  return changed ? next : threads;
+}
+
+export function removeDmMessage(
+  threads: DirectThread[],
+  room: string,
+  messageId: string
+): DirectThread[] {
+  const roomLower = room.toLowerCase();
+  let changed = false;
+  const next = threads.map((t) => {
+    if (t.id.toLowerCase() !== roomLower) return t;
+    const filtered = t.messages.filter((m) => m.id !== messageId);
+    if (filtered.length === t.messages.length) return t;
+    changed = true;
+    return { ...t, messages: filtered };
+  });
+  return changed ? next : threads;
+}
+
+export function appendOptimisticDmMessage(
+  threads: DirectThread[],
+  options: {
+    room: string;
+    senderId: string;
+    tempId: string;
+    nowIso?: string;
+    participantFallback?: string;
+    message: Omit<
+      DirectMessage,
+      'id' | 'senderId' | 'seenByPeer' | 'seenAt' | 'deliveryStatus' | 'createdAt' | 'createdAtIso'
+    >;
+  }
+): DirectThread[] {
+  const nowIso = options.nowIso || new Date().toISOString();
+  const roomLower = options.room.toLowerCase();
+  const optimistic: DirectMessage = {
+    ...options.message,
+    id: options.tempId,
+    senderId: options.senderId,
+    seenByPeer: false,
+    deliveryStatus: 'sending',
+    createdAt: formatClockTime(nowIso),
+    createdAtIso: nowIso,
+  };
+  let foundIdx = -1;
+  const next = threads.map((t, idx) => {
+    if (t.id.toLowerCase() !== roomLower) return t;
+    foundIdx = idx;
+    return {
+      ...t,
+      unreadCount: 0,
+      messages: [...t.messages, optimistic],
+    };
+  });
+  if (foundIdx === 0) return next;
+  if (foundIdx > 0) {
+    const moved = next[foundIdx];
+    return [moved, ...next.slice(0, foundIdx), ...next.slice(foundIdx + 1)];
+  }
+  return [
+    {
+      id: options.room,
+      participantId: inferDmParticipant(
+        options.room,
+        options.senderId,
+        options.participantFallback
+      ),
+      unreadCount: 0,
+      messages: [optimistic],
+    },
+    ...threads,
+  ];
+}
+
+export function reconcileIncomingDmMessage(
+  threads: DirectThread[],
+  msg: BackendChatMessage,
+  options: {
+    currentUsername: string | null;
+    isActivelyOpen: boolean;
+    tempId?: string;
+    nowIso?: string;
+  }
+): DirectThread[] {
+  const nowIso = options.nowIso || msg.time || new Date().toISOString();
+  const nowClock = formatClockTime(nowIso);
+  const meLower = options.currentUsername?.toLowerCase() ?? null;
+  const authorLower = (msg.author || '').toLowerCase();
+  const isIncoming = meLower ? authorLower !== meLower : true;
+  const mappedSingle = mapBackendConversationToDmThread(
+    { room: msg.room, with: inferDmParticipant(msg.room, options.currentUsername, msg.author) },
+    [msg],
+    options.currentUsername
+  ).messages[0];
+  const confirmedMsg: DirectMessage = {
+    ...mappedSingle,
+    deliveryStatus: 'sent',
+  };
+
+  const roomLower = msg.room.toLowerCase();
+  let matchedIdx = -1;
+  let stateChanged = false;
+
+  const next = threads.map((t, idx) => {
+    if (t.id.toLowerCase() !== roomLower) return t;
+    matchedIdx = idx;
+
+    const alreadyIdx = t.messages.findIndex((m) => m.id === confirmedMsg.id);
+    if (alreadyIdx >= 0) {
+      const existingMsg = t.messages[alreadyIdx];
+      const nextSeenByPeer = Boolean(existingMsg.seenByPeer || confirmedMsg.seenByPeer);
+      const nextSeenAt = existingMsg.seenAt || confirmedMsg.seenAt;
+      const nextUnread = isIncoming
+        ? options.isActivelyOpen
+          ? 0
+          : t.unreadCount
+        : 0;
+      const nextReactions =
+        confirmedMsg.reactions && confirmedMsg.reactions.length > 0
+          ? confirmedMsg.reactions
+          : existingMsg.reactions;
+      if (
+        existingMsg.deliveryStatus === 'sent' &&
+        existingMsg.seenByPeer === nextSeenByPeer &&
+        existingMsg.seenAt === nextSeenAt &&
+        existingMsg.text === confirmedMsg.text &&
+        nextUnread === t.unreadCount &&
+        nextReactions === existingMsg.reactions
+      ) {
+        return t;
+      }
+      stateChanged = true;
+      const patched = {
+        ...existingMsg,
+        ...confirmedMsg,
+        seenByPeer: nextSeenByPeer,
+        seenAt: nextSeenAt,
+        deliveryStatus: 'sent' as const,
+        errorText: undefined,
+        ...(nextReactions && nextReactions.length > 0
+          ? { reactions: nextReactions }
+          : {}),
+      };
+      const updatedMsgs = t.messages.map((m, mIdx) =>
+        mIdx === alreadyIdx ? patched : m
+      );
+      return {
+        ...t,
+        unreadCount: nextUnread,
+        messages: updatedMsgs,
+      };
+    }
+
+    stateChanged = true;
+    if (!isIncoming) {
+      const optIdx = t.messages.findIndex(
+        (m) =>
+          (options.tempId && m.id === options.tempId) ||
+          ((m.deliveryStatus === 'sending' || m.deliveryStatus === 'failed') &&
+            isSameOptimisticContent(m, confirmedMsg))
+      );
+      if (optIdx >= 0) {
+        const opt = t.messages[optIdx];
+        const replaced = {
+          ...confirmedMsg,
+          seenByPeer: Boolean(confirmedMsg.seenByPeer || opt.seenByPeer),
+          seenAt: confirmedMsg.seenAt || opt.seenAt,
+          deliveryStatus: 'sent' as const,
+          errorText: undefined,
+        };
+        return {
+          ...t,
+          unreadCount: 0,
+          messages: t.messages.map((m, mIdx) => (mIdx === optIdx ? replaced : m)),
+        };
+      }
+    }
+
+    const updatedExisting = isIncoming
+      ? t.messages.map((m) => {
+          const senderLower = m.senderId.toLowerCase();
+          const isMine =
+            (meLower && senderLower === meLower) || senderLower === 'me';
+          return isMine && !m.seenByPeer
+            ? { ...m, seenByPeer: true, seenAt: m.seenAt || nowClock }
+            : m;
+        })
+      : t.messages;
+
+    return {
+      ...t,
+      unreadCount: !isIncoming || options.isActivelyOpen ? 0 : t.unreadCount + 1,
+      messages: [...updatedExisting, confirmedMsg],
+    };
+  });
+
+  if (matchedIdx >= 0) {
+    if (!stateChanged && matchedIdx === 0) return threads;
+    const moved = next[matchedIdx];
+    const reordered =
+      matchedIdx > 0
+        ? [moved, ...next.slice(0, matchedIdx), ...next.slice(matchedIdx + 1)]
+        : next;
+    return reordered;
+  }
+
+  const newThread: DirectThread = {
+    id: msg.room,
+    participantId: inferDmParticipant(
+      msg.room,
+      options.currentUsername,
+      isIncoming ? msg.author : undefined
+    ),
+    unreadCount: !isIncoming || options.isActivelyOpen ? 0 : 1,
+    messages: [confirmedMsg],
+  };
+  return [newThread, ...threads];
+}
+
+export function applyDmReadReceiptEvent(
+  threads: DirectThread[],
+  options: {
+    room: string;
+    reader?: string | null;
+    currentUsername?: string | null;
+    readAtIso?: string;
+  }
+): DirectThread[] {
+  const roomLower = options.room.toLowerCase();
+  const meLower = options.currentUsername?.toLowerCase() ?? '';
+  const readerLower = options.reader?.trim().toLowerCase() ?? '';
+  const rawReadAt = options.readAtIso || new Date().toISOString();
+  const readClock = formatClockTime(rawReadAt);
+  const readMs = Date.parse(rawReadAt);
+  const isSelfRead = Boolean(readerLower && meLower && readerLower === meLower);
+
+  let changed = false;
+  const next = threads.map((t) => {
+    if (t.id.toLowerCase() !== roomLower) return t;
+    if (isSelfRead) {
+      if (t.unreadCount === 0 && t.lastReadAt === readClock) return t;
+      changed = true;
+      return {
+        ...t,
+        unreadCount: 0,
+        lastReadAt: readClock,
+      };
+    }
+
+    let msgsChanged = false;
+    const nextMsgs = t.messages.map((m) => {
+      const senderLower = m.senderId.toLowerCase();
+      const isMine =
+        (meLower && senderLower === meLower) || senderLower === 'me';
+      if (!isMine || m.seenByPeer) return m;
+      const msgMs = m.createdAtIso ? Date.parse(m.createdAtIso) : Number.NaN;
+      if (!Number.isNaN(readMs) && !Number.isNaN(msgMs) && msgMs > readMs + 1000) {
+        return m;
+      }
+      msgsChanged = true;
+      return { ...m, seenByPeer: true, seenAt: m.seenAt || readClock };
+    });
+
+    if (!msgsChanged && t.lastReadAt === readClock) return t;
+    changed = true;
+    return {
+      ...t,
+      lastReadAt: readClock,
+      messages: nextMsgs,
+    };
+  });
+  return changed ? next : threads;
+}
+
+export function mergeConversationsReadSnapshot(
+  existingThreads: DirectThread[],
+  conversations: BackendConversation[],
+  options: {
+    currentUsername: string | null;
+    activeDmRoomId?: string | null;
+    isViewingActiveDm?: boolean;
+    recentlyMarkedReadAtByRoom?: Record<string, number>;
+    nowMs?: number;
+  }
+): { nextThreads: DirectThread[]; changed: boolean } {
+  const meLower = options.currentUsername?.toLowerCase() ?? null;
+  const nowMs = options.nowMs ?? Date.now();
+  const convByRoomLower = new Map(
+    conversations.map((c) => [c.room.toLowerCase(), c])
+  );
+  const activeLower = options.activeDmRoomId?.toLowerCase() ?? '';
+  const seenRoomLowers = new Set<string>();
+  let changed = false;
+
+  const updatedExisting = existingThreads.map((t) => {
+    const roomLower = t.id.toLowerCase();
+    seenRoomLowers.add(roomLower);
+    const conv = convByRoomLower.get(roomLower);
+    const isActivelyOpen = Boolean(
+      options.isViewingActiveDm && activeLower && roomLower === activeLower
+    );
+    const markedAt = options.recentlyMarkedReadAtByRoom?.[roomLower] ?? 0;
+    const recentlyMarkedRead = markedAt > 0 && nowMs - markedAt < 6000;
+
+    let nextMessages = t.messages;
+    if (conv) {
+      const peerLower = (t.participantId || conv.with || '').toLowerCase() || null;
+      const peerReadIso = resolvePeerReadIso(conv, peerLower, meLower);
+      const peerReadMs = peerReadIso ? Date.parse(peerReadIso) : Number.NaN;
+
+      if (!Number.isNaN(peerReadMs)) {
+        let msgsChanged = false;
+        const withCursor = nextMessages.map((m) => {
+          const senderLower = m.senderId.toLowerCase();
+          const isMine =
+            (meLower && senderLower === meLower) || senderLower === 'me';
+          if (!isMine || m.seenByPeer) return m;
+          const msgMs = m.createdAtIso ? Date.parse(m.createdAtIso) : Number.NaN;
+          if (!Number.isNaN(msgMs) && peerReadMs >= msgMs) {
+            msgsChanged = true;
+            return {
+              ...m,
+              seenByPeer: true,
+              seenAt:
+                m.seenAt || (peerReadIso ? formatClockTime(peerReadIso) : undefined),
+            };
+          }
+          return m;
+        });
+        if (msgsChanged) {
+          nextMessages = withCursor;
+        }
+      }
+
+      if (
+        conv.lastMessage &&
+        (conv.lastMessage.id || conv.lastMessage.body || conv.lastMessage.image)
+      ) {
+        const stubThread = mapBackendConversationToDmThread(
+          conv,
+          [],
+          options.currentUsername
+        );
+        const stub = stubThread.messages[0];
+        if (stub) {
+          const hasId = nextMessages.some((m) => m.id === stub.id);
+          const matchingOptimisticIdx = nextMessages.findIndex(
+            (m) =>
+              m.deliveryStatus === 'sending' &&
+              m.senderId.toLowerCase() === stub.senderId.toLowerCase() &&
+              isSameOptimisticContent(m, stub)
+          );
+          if (!hasId && matchingOptimisticIdx >= 0) {
+            const opt = nextMessages[matchingOptimisticIdx];
+            nextMessages = nextMessages.map((m, idx) =>
+              idx === matchingOptimisticIdx
+                ? {
+                    ...stub,
+                    seenByPeer: Boolean(stub.seenByPeer || opt.seenByPeer),
+                    seenAt: stub.seenAt || opt.seenAt,
+                    deliveryStatus: 'sent' as const,
+                  }
+                : m
+            );
+          } else if (!hasId && nextMessages.length === 0) {
+            nextMessages = [stub];
+          } else if (!hasId) {
+            const lastExisting = nextMessages[nextMessages.length - 1];
+            const stubMs = stub.createdAtIso ? Date.parse(stub.createdAtIso) : Number.NaN;
+            const lastMs = lastExisting?.createdAtIso
+              ? Date.parse(lastExisting.createdAtIso)
+              : Number.NaN;
+            const sameContentRecently =
+              lastExisting &&
+              lastExisting.senderId.toLowerCase() === stub.senderId.toLowerCase() &&
+              isSameOptimisticContent(lastExisting, stub) &&
+              (Number.isNaN(stubMs) ||
+                Number.isNaN(lastMs) ||
+                Math.abs(stubMs - lastMs) < 10_000);
+            const shouldAppendStub =
+              !sameContentRecently &&
+              ((!Number.isNaN(stubMs) && !Number.isNaN(lastMs) && stubMs > lastMs) ||
+                (Number.isNaN(stubMs) &&
+                  lastExisting &&
+                  !isSameOptimisticContent(lastExisting, stub)));
+            if (shouldAppendStub) {
+              nextMessages = applyPeerReplyReadInference(
+                [...nextMessages, stub],
+                meLower
+              );
+            }
+          }
+        }
+      }
+    }
+
+    const newest = nextMessages[nextMessages.length - 1];
+    const newestIsFromMe = Boolean(
+      meLower &&
+        newest &&
+        (newest.senderId.toLowerCase() === meLower ||
+          newest.senderId.toLowerCase() === 'me')
+    );
+
+    const serverUnread = conv?.unreadCount ?? t.unreadCount;
+    const nextUnreadCount = isActivelyOpen
+      ? 0
+      : newestIsFromMe
+      ? 0
+      : recentlyMarkedRead && t.unreadCount === 0
+      ? 0
+      : serverUnread;
+
+    const nextLastReadAt = conv?.lastReadAt
+      ? formatClockTime(conv.lastReadAt)
+      : t.lastReadAt;
+
+    if (
+      nextUnreadCount !== t.unreadCount ||
+      nextLastReadAt !== t.lastReadAt ||
+      nextMessages !== t.messages
+    ) {
+      changed = true;
+      return {
+        ...t,
+        unreadCount: nextUnreadCount,
+        lastReadAt: nextLastReadAt,
+        messages: nextMessages,
+      };
+    }
+    return t;
+  });
+
+  const newThreads: DirectThread[] = [];
+  for (const conv of conversations) {
+    const roomLower = conv.room.toLowerCase();
+    if (seenRoomLowers.has(roomLower)) continue;
+    const mapped = mapBackendConversationToDmThread(
+      conv,
+      [],
+      options.currentUsername
+    );
+    const isActivelyOpen = Boolean(
+      options.isViewingActiveDm && activeLower && roomLower === activeLower
+    );
+    newThreads.push(
+      isActivelyOpen ? { ...mapped, unreadCount: 0 } : mapped
+    );
+    changed = true;
+  }
+
+  if (!changed) {
+    return { nextThreads: existingThreads, changed: false };
+  }
+  const combined =
+    newThreads.length > 0 ? [...newThreads, ...updatedExisting] : updatedExisting;
+  return {
+    nextThreads: sortDmThreadsByRecency(combined),
+    changed: true,
+  };
+}
+
+export function isDirectMessageBackendNotification(
+  n?: Partial<BackendNotification> | null
+): boolean {
+  if (!n) return false;
+  const rawType = String(n.type || '').trim().toLowerCase();
+  const room = String(n.room || n.channel || '').trim().toLowerCase();
+  if (rawType === 'dm' || rawType === 'direct_message' || rawType === 'message') {
+    return true;
+  }
+  if (room.startsWith('dm:')) {
+    return true;
+  }
+  return false;
+}
+
 export function mapBackendNotification(n: BackendNotification): NotificationItem {
-  const rawType = n.type || 'like';
+  const rawType = String(n.type || 'like').trim().toLowerCase();
   const type: NotificationItem['type'] =
     rawType === 'reply' || rawType === 'comment'
       ? 'comment'
       : rawType === 'follow'
       ? 'follow'
-      : rawType === 'save'
+      : rawType === 'save' || rawType === 'bookmark'
       ? 'save'
+      : rawType === 'watch' || rawType === 'watch_party'
+      ? 'watch'
+      : rawType === 'mention' || rawType === 'chat_mention'
+      ? 'mention'
+      : rawType === 'badge'
+      ? 'badge'
+      : rawType === 'streak'
+      ? 'streak'
       : 'like';
 
   let message = 'interacted with your studio log';
@@ -823,14 +1683,16 @@ export function mapBackendNotification(n: BackendNotification): NotificationItem
       : `replied to "${n.postTitle || 'your log'}"`;
   } else if (rawType === 'follow') {
     message = 'started following your studio logs';
-  } else if (rawType === 'message') {
+  } else if (rawType === 'message' || rawType === 'dm' || rawType === 'direct_message') {
     message = n.body ? `sent you a message: "${n.body}"` : 'sent you a direct message';
-  } else if (rawType === 'mention') {
+  } else if (rawType === 'mention' || rawType === 'chat_mention') {
     message = n.body ? `mentioned you: "${n.body}"` : 'mentioned you in chat';
   } else if (rawType === 'badge') {
     message = 'awarded you a new studio badge';
   } else if (rawType === 'streak') {
     message = 'celebrated your daily build streak';
+  } else if (rawType === 'watch' || rawType === 'watch_party') {
+    message = n.body || 'started a Watch Together session';
   }
 
   return {
@@ -838,7 +1700,10 @@ export function mapBackendNotification(n: BackendNotification): NotificationItem
     type,
     actorId: n.actor || 'progress',
     message,
-    targetPinId: n.postId,
+    targetPinId: n.postId || undefined,
+    targetRoom: n.room || n.channel || undefined,
+    targetMessageId: n.messageId || undefined,
+    targetPartyCode: n.partyCode || undefined,
     createdAt: formatRelativeTime(n.time),
     read: Boolean(n.seen),
   };
@@ -848,16 +1713,83 @@ export function makeDmRoomId(usernameA: string, usernameB: string): string {
   return `dm:${[usernameA, usernameB].sort().join(':')}`;
 }
 
+export function parsePresenceTimestampMs(value?: string | number | null): number {
+  if (value === null || value === undefined || value === '') return Number.NaN;
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || value <= 0) return Number.NaN;
+    return value < 1e12 ? value * 1000 : value;
+  }
+  const trimmed = String(value).trim();
+  if (!trimmed) return Number.NaN;
+  if (/^\d+$/.test(trimmed)) {
+    const num = Number(trimmed);
+    if (!Number.isFinite(num) || num <= 0) return Number.NaN;
+    return num < 1e12 ? num * 1000 : num;
+  }
+  const parsed = Date.parse(trimmed);
+  return Number.isNaN(parsed) ? Number.NaN : parsed;
+}
+
+export function extractBackendLastActive(
+  user?: Partial<BackendUser> | null
+): string | undefined {
+  if (!user) return undefined;
+  const candidates: Array<string | number | null | undefined> = [
+    user.lastActive,
+    user.last_active,
+    user.lastSeen,
+    user.last_seen,
+    user.lastActiveAt,
+    user.last_active_at,
+    user.lastSeenAt,
+    user.last_seen_at,
+    user.lastOnline,
+    user.last_online,
+    user.seenAt,
+    user.seen_at,
+  ];
+  for (const raw of candidates) {
+    const ms = parsePresenceTimestampMs(raw);
+    if (!Number.isNaN(ms)) {
+      return new Date(ms).toISOString();
+    }
+  }
+  return undefined;
+}
+
+export function pickNewestTimestamp(
+  a?: string | number | null,
+  b?: string | number | null
+): string | undefined {
+  const msA = parsePresenceTimestampMs(a);
+  const msB = parsePresenceTimestampMs(b);
+  const validA = !Number.isNaN(msA);
+  const validB = !Number.isNaN(msB);
+  if (validA && validB) {
+    return new Date(Math.max(msA, msB)).toISOString();
+  }
+  if (validA) return new Date(msA).toISOString();
+  if (validB) return new Date(msB).toISOString();
+  return undefined;
+}
+
 export function formatInstagramLastActive(
-  maker?: { online?: boolean; lastActive?: string; statusText?: string } | null,
+  maker?: {
+    online?: boolean;
+    presenceState?: 'online' | 'idle' | 'offline';
+    lastActive?: string | number | null;
+    statusText?: string;
+  } | null,
   nowMs = Date.now()
 ): string {
   if (!maker) return 'Offline';
   if (maker.online) {
-    return maker.statusText?.toLowerCase() === 'away' ? 'Away' : 'Active now';
+    const statusLower = maker.statusText?.toLowerCase();
+    if (maker.presenceState === 'idle' || statusLower === 'idle') return 'Idle';
+    return statusLower === 'away' ? 'Away' : 'Active now';
   }
-  if (maker.lastActive) {
-    const ts = new Date(maker.lastActive).getTime();
+  if (maker.lastActive !== undefined && maker.lastActive !== null && maker.lastActive !== '') {
+    const ts = parsePresenceTimestampMs(maker.lastActive);
     if (!Number.isNaN(ts)) {
       const diffMs = Math.max(0, nowMs - ts);
       const mins = Math.floor(diffMs / 60_000);
@@ -867,8 +1799,7 @@ export function formatInstagramLastActive(
       if (mins < 60) return `Active ${mins}m ago`;
       if (hours < 24) return `Active ${hours}h ago`;
       if (days === 1) return 'Active yesterday';
-      if (days < 7) return `Active ${days}d ago`;
-      return 'Offline';
+      return `Active ${days}d ago`;
     }
   }
   const fallbackMatch = maker.statusText?.match(/\b(\d+[mhd]\s+ago|just now)\b/i);

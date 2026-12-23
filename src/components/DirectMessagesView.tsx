@@ -10,19 +10,22 @@ import {
   type KeyboardEvent,
 } from 'react';
 import {
+  AlertCircle,
   Check,
   CheckCheck,
+  Flame,
   Gamepad2,
   ImagePlus,
   Loader2,
   Music,
   Phone,
   Radio,
-  Reply,
+  RotateCcw,
   Search,
   Send,
   SmilePlus,
   SquarePen,
+  Tv,
   X,
 } from 'lucide-react';
 import {
@@ -42,23 +45,40 @@ import {
   type SpotifyNowPlayingTrack,
   type SteamNowPlayingResponse,
 } from '../services/progressApi';
+import { useChatAutoScroll } from '../hooks/useChatAutoScroll';
 import {
+  extractBackendLastActive,
   formatClockTime,
   formatInstagramLastActive,
   getActiveMentionQuery,
   normalizeRobloxPresence,
+  pickNewestTimestamp,
 } from '../utils/backendAdapter';
+import {
+  createInitialDmGame,
+  getDmGamePreviewText,
+  getPlayerSlot,
+  pickDemoBotMove,
+} from '../utils/dmGames';
+import {
+  evaluateDmStreak,
+  type DmStreakMap,
+} from '../utils/dmStreaks';
 import { playListenTogetherSound } from '../utils/soundEffects';
 import type {
-  ChatGameData,
   ChatReplyRef,
   ChatSendPayload,
   ChatSongData,
   DirectThread,
+  DmTurnGameKind,
+  DmTurnGameState,
   MakerProfile,
-  SoloGameId,
+  WatchInviteData,
+  WatchParty,
 } from '../types/studio';
-import { ChatGamePickerPopover, SoloGameModal } from './ChatGamesModal';
+import { ChatGamePickerPopover } from './ChatGamesModal';
+import { DmTurnGameCard } from './DmTurnGameCard';
+import { notifyListenSessionChanged } from './SpotifyListenMiniPlayer';
 import {
   ChatGameCard,
   ChatImageAttachment,
@@ -67,9 +87,11 @@ import {
   ChatReplyQuote,
   ChatRichMessageText,
   ChatSongCard,
+  ChatWatchInviteCard,
   InstagramTypingBubble,
   MentionAutocompletePopover,
   SpotifySongSearchPopover,
+  WatchPartyInvitePopover,
   resizeChatImageToDataUrl,
 } from './ChatMessageMedia';
 import { MakerAvatar } from './MakerAvatar';
@@ -83,18 +105,81 @@ interface DirectMessagesViewProps {
   currentUserHandle?: string;
   currentUserBackendId?: string;
   currentUserSpotifyConnected?: boolean;
+  currentUser?: MakerProfile;
   isLiveSession?: boolean;
   typingUsers?: string[];
   makersById: Record<string, MakerProfile>;
+  dmStreaks?: DmStreakMap;
+  watchParties?: WatchParty[];
+  watchParticipantsByRoom?: Record<string, { handle: string }[]>;
   onSelectThread: (threadId: string) => void;
   onStartThreadWithMaker?: (makerId: string) => void;
   onSendMessage: (threadId: string, payload: ChatSendPayload) => void;
+  onRetryMessage?: (threadId: string, messageId: string) => void;
+  onRemoveFailedMessage?: (threadId: string, messageId: string) => void;
   onTyping?: (threadId: string, isTyping?: boolean) => void;
   onOpenMaker: (makerId: string) => void;
+  onPeerLastActive?: (makerId: string, lastActive: string, backendId?: string) => void;
+  onJoinWatchParty?: (partyCode: string) => void;
+  onOpenWatchTogether?: () => void;
+  onOpenMoodPicker?: () => void;
   onToast?: (msg: string) => void;
 }
 
 const GAME_CACHE_TTL = 30_000;
+
+function getStreakTier(days: number): { color: string; label: string } {
+  if (days >= 30) return { color: '#a855f7', label: 'inferno' };
+  if (days >= 14) return { color: '#ec4899', label: 'electric' };
+  if (days >= 7) return { color: '#ef4444', label: 'blazing' };
+  if (days >= 3) return { color: '#f97316', label: 'hot' };
+  return { color: '#f59e0b', label: 'spark' };
+}
+
+function DmStreakBadge({
+  days,
+  status,
+  partnerName,
+  meSentToday = false,
+  peerSentToday = false,
+}: {
+  days: number;
+  status: 'active' | 'pending_today' | 'expired';
+  partnerName: string;
+  meSentToday?: boolean;
+  peerSentToday?: boolean;
+}) {
+  if (days <= 0) return null;
+  const isPending = status === 'pending_today';
+  const tier = getStreakTier(days);
+  const title = isPending
+    ? meSentToday && !peerSentToday
+      ? `${days}-day streak with ${partnerName} — waiting for ${partnerName} to reply today`
+      : !meSentToday && peerSentToday
+      ? `${days}-day streak with ${partnerName} — ${partnerName} messaged today, reply to keep it alive!`
+      : `${days}-day message streak with ${partnerName} — both message today to keep it alive!`
+    : `${days}-day ${tier.label} message streak with ${partnerName}`;
+  const color = isPending ? '#f59e0b' : tier.color;
+
+  return (
+    <span
+      data-testid="dm-streak-badge"
+      data-streak-status={status}
+      title={title}
+      aria-label={title}
+      className="inline-flex items-center gap-[2px] text-[11px] font-bold font-mono-tabular shrink-0 leading-none select-none"
+      style={{ color }}
+    >
+      <Flame
+        size={12}
+        strokeWidth={isPending ? 2.2 : 1.9}
+        fill={isPending ? 'none' : 'currentColor'}
+        className="shrink-0"
+      />
+      <span className="leading-none">{days}</span>
+    </span>
+  );
+}
 
 export function DirectMessagesView({
   threads,
@@ -103,14 +188,24 @@ export function DirectMessagesView({
   currentUserHandle,
   currentUserBackendId,
   currentUserSpotifyConnected = false,
+  currentUser,
   isLiveSession = false,
   typingUsers = [],
   makersById,
+  dmStreaks = {},
+  watchParties = [],
+  watchParticipantsByRoom = {},
   onSelectThread,
   onStartThreadWithMaker,
   onSendMessage,
+  onRetryMessage,
+  onRemoveFailedMessage,
   onTyping,
   onOpenMaker,
+  onPeerLastActive,
+  onJoinWatchParty,
+  onOpenWatchTogether,
+  onOpenMoodPicker,
   onToast,
 }: DirectMessagesViewProps) {
   const [threadSearch, setThreadSearch] = useState('');
@@ -125,22 +220,29 @@ export function DirectMessagesView({
   const [songSearchOpen, setSongSearchOpen] = useState(false);
   const [songInitialQuery, setSongInitialQuery] = useState('');
   const [gamePickerOpen, setGamePickerOpen] = useState(false);
-  const [activeSoloGame, setActiveSoloGame] = useState<SoloGameId | null>(null);
+  const [watchInviteOpen, setWatchInviteOpen] = useState(false);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [mentionIndex, setMentionIndex] = useState(0);
+  const [activeElevatorGameId, setActiveElevatorGameId] = useState<string | null>(null);
 
   const [partnerTrack, setPartnerTrack] = useState<SpotifyNowPlayingTrack | null>(null);
   const [partnerSession, setPartnerSession] = useState<ListenSession | null>(null);
   const [myHostSession, setMyHostSession] = useState<ListenSession | null>(null);
   const [robloxPresence, setRobloxPresence] = useState<RobloxPresenceResponse | null>(null);
   const [steamNP, setSteamNP] = useState<SteamNowPlayingResponse | null>(null);
+  const [partnerLastActive, setPartnerLastActive] = useState<string | undefined>(undefined);
+  const [nowTick, setNowTick] = useState<number>(() => Date.now());
   const [listenBusy, setListenBusy] = useState(false);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowTick(Date.now()), 30_000);
+    return () => window.clearInterval(id);
+  }, []);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const textInputRef = useRef<HTMLInputElement | null>(null);
-  const messageLogRef = useRef<HTMLDivElement | null>(null);
 
   const gameCacheRef = useRef<
     Record<
@@ -153,11 +255,48 @@ export function DirectMessagesView({
     >
   >({});
 
-  const activeThread = threads.find((t) => t.id === activeThreadId) ?? threads[0];
-  const partner = activeThread ? makersById[activeThread.participantId] : undefined;
+  const makersByLowerKey = useMemo(() => {
+    const map = new Map<string, MakerProfile>();
+    Object.values(makersById).forEach((m) => {
+      map.set(m.id.toLowerCase(), m);
+      map.set(m.handle.toLowerCase(), m);
+    });
+    return map;
+  }, [makersById]);
+
+  const resolveParticipantMaker = (participantId: string): MakerProfile => {
+    const direct =
+      makersById[participantId] ||
+      makersByLowerKey.get(participantId.toLowerCase());
+    if (direct) return direct;
+    const handle = participantId.replace(/^@/, '') || 'maker';
+    return {
+      id: participantId,
+      name: handle,
+      handle,
+      role: 'Studio Maker',
+      bio: '',
+      avatarColor: '#2563EB',
+      avatarInitials: handle.slice(0, 2).toUpperCase() || 'MK',
+      online: false,
+      presenceState: 'offline',
+      statusText: 'offline',
+      streakDays: 0,
+      timezone: 'UTC',
+      following: false,
+    };
+  };
+
+  const activeThread =
+    threads.find((t) => t.id.toLowerCase() === activeThreadId.toLowerCase()) ??
+    threads[0];
+  const partner = activeThread
+    ? resolveParticipantMaker(activeThread.participantId)
+    : undefined;
   const partnerHandle = partner?.handle || activeThread?.participantId || '';
-  const meDisplayHandle =
-    currentUserHandle || makersById[currentUserId]?.handle || 'you';
+  const meMaker =
+    makersById[currentUserId] || makersByLowerKey.get(currentUserId.toLowerCase());
+  const meDisplayHandle = currentUserHandle || meMaker?.handle || 'you';
 
   const activeMention = useMemo(() => getActiveMentionQuery(draft), [draft]);
   const mentionCandidates = useMemo(() => {
@@ -179,8 +318,7 @@ export function DirectMessagesView({
     const q = threadSearch.trim().toLowerCase();
     if (!q) return threads;
     return threads.filter((thread) => {
-      const person = makersById[thread.participantId];
-      if (!person) return false;
+      const person = resolveParticipantMaker(thread.participantId);
       const lastMsg = thread.messages[thread.messages.length - 1];
       return (
         person.name.toLowerCase().includes(q) ||
@@ -188,11 +326,28 @@ export function DirectMessagesView({
         (lastMsg?.text || '').toLowerCase().includes(q)
       );
     });
-  }, [threads, threadSearch, makersById]);
+  }, [threads, threadSearch, makersById, makersByLowerKey]);
+
+  const streakByThreadId = useMemo(() => {
+    const out: Record<string, ReturnType<typeof evaluateDmStreak>> = {};
+    for (const thread of threads) {
+      const person =
+        makersById[thread.participantId] ||
+        makersByLowerKey.get(thread.participantId.toLowerCase());
+      const handleKey = (person?.handle || thread.participantId).toLowerCase();
+      const idKey = thread.participantId.toLowerCase();
+      out[thread.id] = evaluateDmStreak(dmStreaks[handleKey] || dmStreaks[idKey]);
+    }
+    return out;
+  }, [threads, dmStreaks, makersById, makersByLowerKey]);
 
   const otherMakersForNewChat = useMemo(() => {
+    const meIdLower = currentUserId.toLowerCase();
+    const meHandleLowerVal = meDisplayHandle.toLowerCase();
     return Object.values(makersById).filter(
-      (m) => m.id !== currentUserId && m.handle !== meDisplayHandle
+      (m) =>
+        m.id.toLowerCase() !== meIdLower &&
+        m.handle.toLowerCase() !== meHandleLowerVal
     );
   }, [makersById, currentUserId, meDisplayHandle]);
 
@@ -200,39 +355,46 @@ export function DirectMessagesView({
     setReplyTo(null);
   }, [activeThread?.id]);
 
-  const lastScrolledThreadRef = useRef<string>('');
-  useEffect(() => {
-    const el = messageLogRef.current;
-    if (!el || !activeThread) return;
-    if (lastScrolledThreadRef.current !== activeThread.id) {
-      lastScrolledThreadRef.current = activeThread.id;
-      el.scrollTop = el.scrollHeight;
-      return;
-    }
-    el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
-  }, [activeThread?.id, activeThread?.messages.length, typingUsers.length]);
-
   useEffect(() => {
     setPartnerTrack(null);
     setPartnerSession(null);
     setRobloxPresence(null);
     setSteamNP(null);
+    setPartnerLastActive(undefined);
 
     if (!isLiveSession || !partnerHandle) return;
     let cancelled = false;
     let resolvedPeerId = partner?.backendId || '';
+    let lastUserFetchAt = 0;
+    const USER_LAST_ACTIVE_TTL = 30_000;
 
     const pollPresence = async () => {
+      const shouldFetchUser =
+        !resolvedPeerId || Date.now() - lastUserFetchAt >= USER_LAST_ACTIVE_TTL;
       const [sessions, lookedUpUser] = await Promise.all([
         fetchListenSessions().catch(() => []),
-        !resolvedPeerId
-          ? fetchUserByIdOrUsername(partnerHandle).catch(() => null)
+        shouldFetchUser
+          ? fetchUserByIdOrUsername(partnerHandle, resolvedPeerId || undefined).catch(
+              () => null
+            )
           : Promise.resolve(null),
       ]);
       if (cancelled) return;
 
-      if (!resolvedPeerId && lookedUpUser?.id) {
-        resolvedPeerId = lookedUpUser.id;
+      if (shouldFetchUser) {
+        lastUserFetchAt = Date.now();
+      }
+      if (lookedUpUser) {
+        if (!resolvedPeerId && lookedUpUser.id) {
+          resolvedPeerId = lookedUpUser.id;
+        }
+        const freshLastActive = extractBackendLastActive(lookedUpUser);
+        if (freshLastActive) {
+          setPartnerLastActive((prev) => pickNewestTimestamp(prev, freshLastActive));
+          onPeerLastActive?.(partnerHandle, freshLastActive, lookedUpUser.id);
+        } else if (lookedUpUser.id && !partner?.backendId) {
+          onPeerLastActive?.(partnerHandle, partner?.lastActive || '', lookedUpUser.id);
+        }
       }
 
       const foundPartnerSession =
@@ -284,7 +446,7 @@ export function DirectMessagesView({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [isLiveSession, partnerHandle, partner?.backendId, currentUserId]);
+  }, [isLiveSession, partnerHandle, partner?.backendId, currentUserId, onPeerLastActive]);
 
   const handleJoinAndSync = async (sessionId: string) => {
     if (!currentUserBackendId) return;
@@ -297,6 +459,7 @@ export function DirectMessagesView({
     setPartnerSession(
       sessions.find((s) => s.id === sessionId) ?? partnerSession
     );
+    notifyListenSessionChanged();
   };
 
   const handleSync = async (sessionId: string) => {
@@ -305,6 +468,7 @@ export function DirectMessagesView({
     const sync = await syncMeToListenSession(sessionId, currentUserBackendId);
     setListenBusy(false);
     onToast?.(sync.synced ? 'Synced!' : sync.reason || "Couldn't sync.");
+    notifyListenSessionChanged();
   };
 
   const handleLeave = async (sessionId: string) => {
@@ -314,6 +478,7 @@ export function DirectMessagesView({
     setListenBusy(false);
     const sessions = await fetchListenSessions().catch(() => []);
     setPartnerSession(sessions.find((s) => s.id === sessionId) ?? null);
+    notifyListenSessionChanged();
   };
 
   const handleEndSession = async (sessionId: string) => {
@@ -324,6 +489,7 @@ export function DirectMessagesView({
     setMyHostSession(null);
     setPartnerSession(null);
     onToast?.('Ended listening session.');
+    notifyListenSessionChanged();
   };
 
   const handleToggleMySession = async () => {
@@ -333,12 +499,14 @@ export function DirectMessagesView({
       await endListenSession(myHostSession.id, currentUserBackendId);
       setMyHostSession(null);
       onToast?.('Ended listening session.');
+      notifyListenSessionChanged();
     } else {
       const created = await createListenSession(currentUserBackendId);
       if (created) {
         setMyHostSession(created);
         playListenTogetherSound();
         onToast?.('Listen Together session started!');
+        notifyListenSessionChanged();
       } else {
         onToast?.('Play something on Spotify first to start a session.');
       }
@@ -368,6 +536,7 @@ export function DirectMessagesView({
         );
         const refreshed = await fetchListenSessions().catch(() => []);
         setPartnerSession(refreshed.find((s) => s.id === existing.id) ?? existing);
+        notifyListenSessionChanged();
         return;
       }
 
@@ -401,6 +570,7 @@ export function DirectMessagesView({
               : [...created.participants, currentUserId],
           };
       setPartnerSession(nextSession);
+      notifyListenSessionChanged();
       onToast?.(
         sync.synced
           ? `Listening together with @${partnerHandle}!`
@@ -415,6 +585,7 @@ export function DirectMessagesView({
     setPickerOpen(false);
     setSongSearchOpen(false);
     setGamePickerOpen(false);
+    setWatchInviteOpen(false);
   };
 
   const processImageFile = async (file: File) => {
@@ -480,12 +651,20 @@ export function DirectMessagesView({
         setSongSearchOpen(true);
         setPickerOpen(false);
         setGamePickerOpen(false);
+        setWatchInviteOpen(false);
       }
     } else if (val === '/game') {
       setDraft('');
       setGamePickerOpen(true);
       setPickerOpen(false);
       setSongSearchOpen(false);
+      setWatchInviteOpen(false);
+    } else if (val === '/watch') {
+      setDraft('');
+      setWatchInviteOpen(true);
+      setPickerOpen(false);
+      setSongSearchOpen(false);
+      setGamePickerOpen(false);
     }
   };
 
@@ -532,6 +711,7 @@ export function DirectMessagesView({
     setStagedImageUrl(undefined);
     setReplyTo(null);
     closeAllPopovers();
+    forceScrollToBottom();
   };
 
   const handleSendSong = (songData: ChatSongData) => {
@@ -544,16 +724,89 @@ export function DirectMessagesView({
     if (draft.startsWith('/song')) setDraft('');
     setReplyTo(null);
     setSongSearchOpen(false);
+    forceScrollToBottom();
   };
 
-  const handleSendGame = (gameData: ChatGameData) => {
-    if (!activeThread) return;
+  const botTimersRef = useRef<number[]>([]);
+
+  useEffect(() => {
+    return () => {
+      botTimersRef.current.forEach((id) => window.clearTimeout(id));
+      botTimersRef.current = [];
+    };
+  }, []);
+
+  const handleStartTurnGame = (kind: DmTurnGameKind) => {
+    if (!activeThread || !partner) return;
+    const game = createInitialDmGame(kind, meDisplayHandle, partner.handle);
     onSendMessage(activeThread.id, {
-      text: `🎮 ${gameData.prompt}`,
-      gameData,
+      text: '',
+      dmGame: game,
     });
     setGamePickerOpen(false);
+    forceScrollToBottom();
+    if (kind === 'elevator') {
+      setActiveElevatorGameId(game.gameId);
+    }
   };
+
+  const handlePlayTurnMove = (nextState: DmTurnGameState) => {
+    if (!activeThread || !partner) return;
+    const targetThreadId = activeThread.id;
+    onSendMessage(targetThreadId, {
+      text: '',
+      dmGame: nextState,
+    });
+    forceScrollToBottom();
+
+    if (
+      !isLiveSession &&
+      nextState.winner === 0 &&
+      nextState.kind !== 'elevator'
+    ) {
+      const botSlot = getPlayerSlot(nextState, partner.handle);
+      const needsBotMove =
+        botSlot !== null &&
+        (nextState.kind === 'rps'
+          ? !(botSlot === 1 ? nextState.rpsChoice1 : nextState.rpsChoice2)
+          : nextState.nextTurn === botSlot);
+
+      if (needsBotMove && botSlot) {
+        const timerId = window.setTimeout(() => {
+          const botNext = pickDemoBotMove(nextState, botSlot);
+          if (botNext) {
+            onSendMessage(targetThreadId, {
+              text: '',
+              dmGame: botNext,
+              senderIdOverride: partner.id,
+            });
+          }
+        }, 700);
+        botTimersRef.current.push(timerId);
+      }
+    }
+  };
+
+  const handleSendWatchInvite = (watchInvite: WatchInviteData) => {
+    if (!activeThread) return;
+    onSendMessage(activeThread.id, {
+      text: '',
+      watchInvite,
+      replyTo,
+    });
+    if (draft.startsWith('/watch')) setDraft('');
+    setReplyTo(null);
+    setWatchInviteOpen(false);
+    forceScrollToBottom();
+  };
+
+  const viewerCountsByRoom = useMemo(() => {
+    const out: Record<string, number> = {};
+    for (const [room, list] of Object.entries(watchParticipantsByRoom)) {
+      out[room] = list.length;
+    }
+    return out;
+  }, [watchParticipantsByRoom]);
 
   const jumpToMessage = (messageId: string) => {
     const target = messageLogRef.current?.querySelector(
@@ -589,7 +842,6 @@ export function DirectMessagesView({
       : null;
   const activeSteamGame = steamNP?.playing?.gameName ? steamNP.playing : null;
 
-  const partnerActiveLabel = formatInstagramLastActive(partner);
   const meLower = currentUserId.toLowerCase();
   const meHandleLower = meDisplayHandle.toLowerCase();
   const isOutgoingMsg = (senderId: string) => {
@@ -597,23 +849,96 @@ export function DirectMessagesView({
     return s === meLower || s === meHandleLower;
   };
   const threadMessages = activeThread?.messages ?? [];
+  let latestPartnerMsgIso: string | undefined;
+  for (let i = threadMessages.length - 1; i >= 0; i--) {
+    const msg = threadMessages[i];
+    if (!isOutgoingMsg(msg.senderId) && msg.createdAtIso) {
+      latestPartnerMsgIso = pickNewestTimestamp(latestPartnerMsgIso, msg.createdAtIso);
+    }
+  }
+  const effectivePartnerLastActive = pickNewestTimestamp(
+    pickNewestTimestamp(partner?.lastActive, partnerLastActive),
+    latestPartnerMsgIso
+  );
+  const partnerActiveLabel = formatInstagramLastActive(
+    partner ? { ...partner, lastActive: effectivePartnerLastActive } : null,
+    nowTick
+  );
+  const latestGameMsgIdxById = useMemo(() => {
+    const map = new Map<string, number>();
+    threadMessages.forEach((m, idx) => {
+      if (m.dmGame?.gameId) {
+        map.set(m.dmGame.gameId, idx);
+      }
+    });
+    return map;
+  }, [threadMessages]);
+
+  const visibleThreadMessages = useMemo(
+    () =>
+      threadMessages.filter(
+        (m, idx) => !m.dmGame?.gameId || latestGameMsgIdxById.get(m.dmGame.gameId) === idx
+      ),
+    [threadMessages, latestGameMsgIdxById]
+  );
+
   let lastOutgoingIdx = -1;
   let lastSeenOutgoingIdx = -1;
-  for (let i = 0; i < threadMessages.length; i++) {
-    if (isOutgoingMsg(threadMessages[i].senderId)) {
+  for (let i = 0; i < visibleThreadMessages.length; i++) {
+    const m = visibleThreadMessages[i];
+    if (isOutgoingMsg(m.senderId) && m.deliveryStatus !== 'failed') {
       lastOutgoingIdx = i;
-      if (threadMessages[i].seenByPeer) {
+      if (m.seenByPeer) {
         lastSeenOutgoingIdx = i;
       }
     }
   }
-  const latestMsgIsOutgoing =
-    threadMessages.length > 0 &&
-    isOutgoingMsg(threadMessages[threadMessages.length - 1].senderId);
+  const latestNonFailedMsg = [...visibleThreadMessages]
+    .reverse()
+    .find((m) => m.deliveryStatus !== 'failed');
+  const latestMsgIsOutgoing = Boolean(
+    latestNonFailedMsg && isOutgoingMsg(latestNonFailedMsg.senderId)
+  );
+
+  const lastVisibleMsg = visibleThreadMessages[visibleThreadMessages.length - 1];
+  const lastVisibleMsgIsOutgoing = Boolean(
+    lastVisibleMsg && isOutgoingMsg(lastVisibleMsg.senderId)
+  );
+  const dmScrollContentKey = [
+    visibleThreadMessages.length,
+    lastVisibleMsg?.id ?? '',
+    lastVisibleMsg?.deliveryStatus ?? '',
+    lastVisibleMsg?.seenByPeer ? 'seen' : 'unseen',
+    lastVisibleMsg?.seenAt ?? '',
+    lastSeenOutgoingIdx,
+    typingUsers.length,
+  ].join('|');
+
+  const {
+    scrollRef: messageLogRef,
+    contentRef: messageContentRef,
+    handleScroll: handleMessageScroll,
+    forceScrollToBottom,
+  } = useChatAutoScroll({
+    scopeKey: activeThread?.id ?? '',
+    contentKey: dmScrollContentKey,
+    lastMessageIsOutgoing: lastVisibleMsgIsOutgoing,
+  });
+
+  const meForNotes = currentUser ?? meMaker;
+  const friendsWithNotes = useMemo(() => {
+    return Object.values(makersById).filter(
+      (m) =>
+        m.online &&
+        m.id !== currentUserId &&
+        m.handle.toLowerCase() !== meDisplayHandle.toLowerCase() &&
+        Boolean(m.customMood && (m.customMood.text || m.customMood.stickerUrl))
+    );
+  }, [makersById, currentUserId, meDisplayHandle]);
 
   return (
     <div
-      className="rounded-2xl border overflow-hidden grid grid-cols-1 md:grid-cols-12 md:grid-rows-[minmax(0,1fr)] min-h-[580px] md:h-[calc(100vh-7rem)]"
+      className="rounded-2xl border overflow-hidden grid grid-cols-1 grid-rows-[auto_minmax(0,1fr)] h-[calc(100dvh-5.5rem)] sm:h-[calc(100dvh-6.5rem)] md:grid-cols-12 md:grid-rows-[minmax(0,1fr)] md:h-[calc(100dvh-7rem)] w-full max-w-full min-w-0"
       style={{
         backgroundColor: 'var(--studio-surface)',
         borderColor: 'var(--studio-border)',
@@ -621,7 +946,7 @@ export function DirectMessagesView({
     >
       {/* Left Instagram Direct Inbox */}
       <aside
-        className="md:col-span-4 border-b md:border-b-0 md:border-r flex flex-col min-w-0 min-h-0 max-h-64 md:max-h-none"
+        className="md:col-span-4 border-b md:border-b-0 md:border-r flex flex-col min-w-0 min-h-0 max-h-[30dvh] md:max-h-none overflow-y-auto overflow-x-hidden overscroll-x-none md:overflow-hidden studio-scrollbar"
         style={{
           borderColor: 'var(--studio-border)',
           backgroundColor: 'var(--studio-surface)',
@@ -699,6 +1024,110 @@ export function DirectMessagesView({
             </div>
           )}
 
+          {/* Instagram-style Notes / Moods Row */}
+          {(onOpenMoodPicker || friendsWithNotes.length > 0) && (
+            <div
+              className="flex flex-wrap items-end gap-2 overflow-hidden pt-1 pb-1"
+              aria-label="Mood notes"
+            >
+              {meForNotes && meForNotes.online && onOpenMoodPicker && (
+                <button
+                  type="button"
+                  onClick={onOpenMoodPicker}
+                  className="flex flex-col items-center gap-1 shrink-0 w-[76px] group cursor-pointer"
+                  aria-label={
+                    meForNotes.customMood ? 'Edit your mood note' : 'Share a mood note'
+                  }
+                >
+                  <div
+                    className="relative px-2 py-1 rounded-xl border text-[10px] leading-[1.15] max-w-[76px] flex items-center gap-1 shadow-2xs"
+                    style={{
+                      backgroundColor: meForNotes.customMood
+                        ? 'var(--studio-surface-muted)'
+                        : 'var(--studio-surface)',
+                      borderColor: 'var(--studio-border)',
+                      color: meForNotes.customMood
+                        ? 'var(--studio-ink)'
+                        : 'var(--studio-ink-muted)',
+                    }}
+                  >
+                    {meForNotes.customMood?.stickerUrl && (
+                      <img
+                        src={meForNotes.customMood.stickerUrl}
+                        alt=""
+                        referrerPolicy="no-referrer"
+                        className="w-3.5 h-3.5 object-contain shrink-0"
+                      />
+                    )}
+                    <span className="line-clamp-2 font-medium text-left">
+                      {meForNotes.customMood?.text || '+ Note'}
+                    </span>
+                  </div>
+                  <div className="group-hover:scale-105 studio-smooth">
+                    <MakerAvatar maker={meForNotes} size="md" showOnlineDot />
+                  </div>
+                  <span
+                    className="text-[10px] truncate max-w-[72px]"
+                    style={{ color: 'var(--studio-ink-muted)' }}
+                  >
+                    Your note
+                  </span>
+                </button>
+              )}
+
+              {friendsWithNotes.map((friend) => (
+                <button
+                  key={friend.id}
+                  type="button"
+                  onClick={() => {
+                    const existing = threads.find(
+                      (t) =>
+                        t.participantId.toLowerCase() === friend.id.toLowerCase() ||
+                        t.participantId.toLowerCase() === friend.handle.toLowerCase()
+                    );
+                    if (existing) {
+                      onSelectThread(existing.id);
+                    } else {
+                      onStartThreadWithMaker?.(friend.id);
+                    }
+                  }}
+                  className="flex flex-col items-center gap-1 shrink-0 w-[76px] group cursor-pointer"
+                  title={`${friend.name}: ${friend.customMood?.text || 'Mood'}`}
+                >
+                  <div
+                    className="relative px-2 py-1 rounded-xl border text-[10px] leading-[1.15] max-w-[76px] flex items-center gap-1 shadow-2xs"
+                    style={{
+                      backgroundColor: 'var(--studio-surface-muted)',
+                      borderColor: 'var(--studio-border)',
+                      color: 'var(--studio-ink)',
+                    }}
+                  >
+                    {friend.customMood?.stickerUrl && (
+                      <img
+                        src={friend.customMood.stickerUrl}
+                        alt=""
+                        referrerPolicy="no-referrer"
+                        className="w-3.5 h-3.5 object-contain shrink-0"
+                      />
+                    )}
+                    <span className="line-clamp-2 font-medium text-left">
+                      {friend.customMood?.text || 'Mood'}
+                    </span>
+                  </div>
+                  <div className="group-hover:scale-105 studio-smooth">
+                    <MakerAvatar maker={friend} size="md" showOnlineDot />
+                  </div>
+                  <span
+                    className="text-[10px] truncate max-w-[72px]"
+                    style={{ color: 'var(--studio-ink-muted)' }}
+                  >
+                    @{friend.handle}
+                  </span>
+                </button>
+              ))}
+            </div>
+          )}
+
           {/* IG Search Input */}
           <div
             className="flex items-center gap-2 px-3 py-1.5 rounded-full border"
@@ -720,7 +1149,7 @@ export function DirectMessagesView({
         </div>
 
         {/* Thread List */}
-        <div className="flex-1 overflow-y-auto studio-scrollbar px-2 pb-3 space-y-0.5">
+        <div className="md:flex-1 md:min-h-0 md:overflow-y-auto md:overflow-x-hidden overscroll-x-none studio-scrollbar px-2 pb-3 space-y-0.5 min-w-0">
           {filteredThreads.length === 0 ? (
             <p
               className="px-3 py-6 text-xs text-center"
@@ -730,15 +1159,26 @@ export function DirectMessagesView({
             </p>
           ) : (
             filteredThreads.map((thread) => {
-              const person = makersById[thread.participantId];
-              if (!person) return null;
-              const isActive = thread.id === activeThread?.id;
+              const person = resolveParticipantMaker(thread.participantId);
+              const isActive = thread.id.toLowerCase() === activeThread?.id.toLowerCase();
               const lastMsg = thread.messages[thread.messages.length - 1];
               const isUnread = thread.unreadCount > 0;
               const previewText = lastMsg
-                ? `${lastMsg.senderId === currentUserId ? 'You: ' : ''}${
+                ? `${
+                    lastMsg.deliveryStatus === 'failed'
+                      ? 'Not sent · '
+                      : lastMsg.dmGame
+                      ? ''
+                      : isOutgoingMsg(lastMsg.senderId)
+                      ? 'You: '
+                      : ''
+                  }${
                     lastMsg.text ||
-                    (lastMsg.songData
+                    (lastMsg.dmGame
+                      ? getDmGamePreviewText(lastMsg.dmGame, meDisplayHandle)
+                      : lastMsg.watchInvite
+                      ? `Watch Party: ${lastMsg.watchInvite.partyTitle}`
+                      : lastMsg.songData
                       ? `Shared ${lastMsg.songData.name}`
                       : lastMsg.imageUrl
                       ? 'Sent a photo'
@@ -770,14 +1210,31 @@ export function DirectMessagesView({
                   />
 
                   <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1 min-w-0">
                       <span
-                        className={`text-sm truncate ${
+                        className={`text-sm truncate min-w-0 ${
                           isUnread ? 'font-bold' : 'font-semibold'
                         }`}
                       >
                         {person.name}
                       </span>
+                      {(() => {
+                        const rowStreak =
+                          streakByThreadId[thread.id] ??
+                          evaluateDmStreak(
+                            dmStreaks[person.handle.toLowerCase()] ||
+                              dmStreaks[thread.participantId.toLowerCase()]
+                          );
+                        return (
+                          <DmStreakBadge
+                            days={rowStreak.days}
+                            status={rowStreak.status}
+                            partnerName={person.name}
+                            meSentToday={rowStreak.meSentToday}
+                            peerSentToday={rowStreak.peerSentToday}
+                          />
+                        );
+                      })()}
                     </div>
 
                     <div className="flex items-center justify-between gap-2 mt-0.5">
@@ -811,7 +1268,7 @@ export function DirectMessagesView({
       {/* Right Active Instagram Direct Thread */}
       {activeThread && partner ? (
         <div
-          className="md:col-span-8 flex flex-col min-w-0 min-h-0 h-full relative"
+          className="md:col-span-8 flex flex-col min-w-0 max-w-full min-h-0 h-full overflow-hidden relative"
           onDragOver={(e) => {
             e.preventDefault();
             setDragOver(true);
@@ -862,41 +1319,140 @@ export function DirectMessagesView({
                 showOnlineDot
               />
               <div className="min-w-0">
-                <div className="font-display text-sm font-bold truncate flex items-center gap-1.5">
+                <div className="font-display text-sm font-bold truncate flex items-center gap-1">
                   <span className="truncate">{partner.name}</span>
+                  {(() => {
+                    const headerStreak = evaluateDmStreak(
+                      dmStreaks[partner.handle.toLowerCase()] ||
+                        dmStreaks[partner.id.toLowerCase()]
+                    );
+                    return (
+                      <DmStreakBadge
+                        days={headerStreak.days}
+                        status={headerStreak.status}
+                        partnerName={partner.name}
+                        meSentToday={headerStreak.meSentToday}
+                        peerSentToday={headerStreak.peerSentToday}
+                      />
+                    );
+                  })()}
                   <span
-                    className="text-xs font-mono-tabular font-normal shrink-0"
+                    className="text-xs font-mono-tabular font-normal shrink-0 ml-0.5"
                     style={{ color: 'var(--studio-ink-muted)' }}
                   >
                     @{partner.handle}
                   </span>
                 </div>
-                {partnerTrack?.isPlaying && partnerTrack.trackName ? (
-                  <div className="text-xs truncate flex items-center gap-1 text-[#1DB954] font-medium">
-                    <Music size={11} className="shrink-0" />
-                    <span className="truncate">
-                      Listening to <strong className="font-semibold">{partnerTrack.trackName}</strong>
-                    </span>
-                  </div>
-                ) : partner.listeningActivity?.isPlaying ? (
-                  <div className="text-xs truncate flex items-center gap-1 text-[#1DB954] font-medium">
-                    <Music size={11} className="shrink-0" />
-                    <span className="truncate">
-                      Listening to <strong className="font-semibold">{partner.listeningActivity.trackName}</strong>
-                    </span>
-                  </div>
-                ) : (
-                  <div
-                    className="text-xs truncate flex items-center gap-1.5"
-                    style={{
-                      color: partner.online
-                        ? 'var(--studio-online)'
-                        : 'var(--studio-ink-muted)',
-                    }}
-                  >
-                    <span>{partnerActiveLabel}</span>
-                  </div>
-                )}
+                {(() => {
+                  const hasMood = Boolean(
+                    partner.online &&
+                      partner.customMood &&
+                      (partner.customMood.text || partner.customMood.stickerUrl)
+                  );
+                  const listeningTrack =
+                    partnerTrack?.isPlaying && partnerTrack.trackName
+                      ? partnerTrack.trackName
+                      : partner.listeningActivity?.isPlaying
+                      ? partner.listeningActivity.trackName
+                      : null;
+                  const watchingTitle = partner.watchActivity?.partyTitle || null;
+
+                  if (hasMood && partner.customMood) {
+                    return (
+                      <div className="space-y-0.5 min-w-0">
+                        <div
+                          className="text-xs truncate flex items-center gap-1.5"
+                          style={{ color: 'var(--studio-ink)' }}
+                          title={partner.customMood.text || 'Mood'}
+                        >
+                          {partner.customMood.stickerUrl && (
+                            <img
+                              src={partner.customMood.stickerUrl}
+                              alt=""
+                              referrerPolicy="no-referrer"
+                              className="w-3.5 h-3.5 object-contain shrink-0"
+                            />
+                          )}
+                          <span className="truncate font-medium">
+                            {partner.customMood.text || 'Mood'}
+                          </span>
+                        </div>
+                        <div
+                          data-testid="dm-header-active-status"
+                          className="text-[11px] truncate"
+                          style={{
+                            color: partner.online
+                              ? 'var(--studio-online)'
+                              : 'var(--studio-ink-muted)',
+                          }}
+                        >
+                          {partnerActiveLabel}
+                        </div>
+                      </div>
+                    );
+                  }
+
+                  if (listeningTrack) {
+                    return (
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="text-xs truncate flex items-center gap-1 text-[#1DB954] font-medium">
+                          <Music size={11} className="shrink-0" />
+                          <span className="truncate">
+                            Listening to <strong className="font-semibold">{listeningTrack}</strong>
+                          </span>
+                        </div>
+                        {!partner.online && (
+                          <div
+                            data-testid="dm-header-active-status"
+                            className="text-[11px] truncate"
+                            style={{ color: 'var(--studio-ink-muted)' }}
+                          >
+                            {partnerActiveLabel}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  }
+
+                  if (watchingTitle) {
+                    return (
+                      <div className="space-y-0.5 min-w-0">
+                        <div
+                          className="text-xs truncate flex items-center gap-1 font-medium"
+                          style={{ color: 'var(--studio-accent)' }}
+                        >
+                          <Tv size={11} className="shrink-0" />
+                          <span className="truncate">
+                            Watching in <strong className="font-semibold">{watchingTitle}</strong>
+                          </span>
+                        </div>
+                        {!partner.online && (
+                          <div
+                            data-testid="dm-header-active-status"
+                            className="text-[11px] truncate"
+                            style={{ color: 'var(--studio-ink-muted)' }}
+                          >
+                            {partnerActiveLabel}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div
+                      data-testid="dm-header-active-status"
+                      className="text-xs truncate flex items-center gap-1.5"
+                      style={{
+                        color: partner.online
+                          ? 'var(--studio-online)'
+                          : 'var(--studio-ink-muted)',
+                      }}
+                    >
+                      <span>{partnerActiveLabel}</span>
+                    </div>
+                  );
+                })()}
               </div>
             </button>
 
@@ -996,8 +1552,10 @@ export function DirectMessagesView({
           {/* IG Direct Message Stream */}
           <div
             ref={messageLogRef}
-            className="flex-1 min-h-[260px] md:min-h-0 overflow-y-auto studio-scrollbar p-4 sm:p-5 flex flex-col"
+            onScroll={handleMessageScroll}
+            className="flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden overscroll-x-none studio-scrollbar p-4 sm:p-5 flex flex-col"
           >
+            <div ref={messageContentRef} className="flex flex-col min-w-0 w-full">
             {/* IG Mini Profile Intro at top of DM */}
             <div className="flex flex-col items-center text-center py-4 mb-4">
               <MakerAvatar maker={partner} size="lg" />
@@ -1021,7 +1579,7 @@ export function DirectMessagesView({
               </button>
             </div>
 
-            {threadMessages.length === 0 ? (
+            {visibleThreadMessages.length === 0 ? (
               <p
                 className="text-sm text-center py-6"
                 style={{ color: 'var(--studio-ink-muted)' }}
@@ -1030,20 +1588,26 @@ export function DirectMessagesView({
               </p>
             ) : (
               <div className="flex flex-col">
-                {threadMessages.map((msg, idx) => {
+                {visibleThreadMessages.map((msg, idx) => {
                   const isMe = isOutgoingMsg(msg.senderId);
-                  const prevMsg = threadMessages[idx - 1];
-                  const nextMsg = threadMessages[idx + 1];
-                  const prevSameSender = prevMsg?.senderId === msg.senderId;
-                  const nextSameSender = nextMsg?.senderId === msg.senderId;
+                  const prevMsg = visibleThreadMessages[idx - 1];
+                  const nextMsg = visibleThreadMessages[idx + 1];
+                  const prevSameSender =
+                    (prevMsg?.senderId || '').toLowerCase() === msg.senderId.toLowerCase();
+                  const nextSameSender =
+                    (nextMsg?.senderId || '').toLowerCase() === msg.senderId.toLowerCase();
                   const senderHandle =
-                    makersById[msg.senderId]?.handle || msg.senderId;
+                    makersById[msg.senderId]?.handle ||
+                    makersByLowerKey.get(msg.senderId.toLowerCase())?.handle ||
+                    msg.senderId;
                   const isHighlighted = highlightedMsgId === msg.id;
                   const displayTime = formatClockTime(msg.createdAt);
                   const displaySeenAt = msg.seenAt ? formatClockTime(msg.seenAt) : '';
 
+                  const isFailed = msg.deliveryStatus === 'failed';
                   const showSeenBelow =
                     isMe &&
+                    !isFailed &&
                     ((idx === lastSeenOutgoingIdx && msg.seenByPeer) ||
                       (idx === lastOutgoingIdx && latestMsgIsOutgoing && !msg.seenByPeer));
 
@@ -1059,6 +1623,18 @@ export function DirectMessagesView({
                     <div
                       key={msg.id}
                       data-msg-id={msg.id}
+                      onDoubleClick={() => {
+                        setReplyTo({
+                          id: msg.id,
+                          author: senderHandle,
+                          body:
+                            msg.text ||
+                            msg.watchInvite?.partyTitle ||
+                            msg.songData?.name ||
+                            (msg.imageUrl ? 'Image attachment' : ''),
+                        });
+                        textInputRef.current?.focus();
+                      }}
                       className={`group flex flex-col rounded-xl transition-colors ${
                         prevSameSender ? 'mt-[3px]' : idx === 0 ? 'mt-0' : 'mt-3.5'
                       } ${isMe ? 'items-end' : 'items-start'}`}
@@ -1093,7 +1669,23 @@ export function DirectMessagesView({
                             isMe ? 'items-end' : 'items-start'
                           }`}
                         >
-                          {msg.songData ? (
+                          {msg.watchInvite ? (
+                            <div>
+                              {msg.replyTo && (
+                                <ChatReplyQuote
+                                  replyTo={msg.replyTo}
+                                  onJump={jumpToMessage}
+                                  onOpenAuthor={onOpenMaker}
+                                />
+                              )}
+                              <ChatWatchInviteCard
+                                invite={msg.watchInvite}
+                                liveParties={watchParties}
+                                viewerCountsByRoom={viewerCountsByRoom}
+                                onJoinWatchParty={onJoinWatchParty}
+                              />
+                            </div>
+                          ) : msg.songData ? (
                             <div>
                               {msg.replyTo && (
                                 <ChatReplyQuote
@@ -1103,6 +1695,32 @@ export function DirectMessagesView({
                                 />
                               )}
                               <ChatSongCard song={msg.songData} />
+                            </div>
+                          ) : msg.dmGame ? (
+                            <div>
+                              {msg.replyTo && (
+                                <ChatReplyQuote
+                                  replyTo={msg.replyTo}
+                                  onJump={jumpToMessage}
+                                  onOpenAuthor={onOpenMaker}
+                                />
+                              )}
+                              <DmTurnGameCard
+                                game={msg.dmGame}
+                                currentUserHandle={meDisplayHandle}
+                                partnerName={partner.name}
+                                isElevatorFullScreen={
+                                  activeElevatorGameId === msg.dmGame.gameId
+                                }
+                                onOpenElevatorFullScreen={(gameId) =>
+                                  setActiveElevatorGameId(gameId)
+                                }
+                                onCloseElevatorFullScreen={() =>
+                                  setActiveElevatorGameId(null)
+                                }
+                                onPlayMove={handlePlayTurnMove}
+                                onRematch={(kind) => handleStartTurnGame(kind)}
+                              />
                             </div>
                           ) : msg.gameData ? (
                             <div>
@@ -1130,7 +1748,9 @@ export function DirectMessagesView({
                             (msg.text || msg.replyTo) && (
                               <div
                                 title={displayTime}
-                                className={`px-3.5 py-2 text-sm leading-relaxed ${bubbleRoundClass}`}
+                                className={`px-3.5 py-2 text-sm leading-relaxed max-w-full min-w-0 break-words [overflow-wrap:anywhere] ${bubbleRoundClass} ${
+                                  isFailed ? 'opacity-80 ring-1 ring-red-500/55' : ''
+                                }`}
                                 style={{
                                   backgroundColor: isMe
                                     ? 'var(--studio-accent)'
@@ -1184,30 +1804,41 @@ export function DirectMessagesView({
                           >
                             {displayTime}
                           </span>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setReplyTo({
-                                id: msg.id,
-                                author: senderHandle,
-                                body:
-                                  msg.text ||
-                                  msg.songData?.name ||
-                                  (msg.imageUrl ? 'Image attachment' : ''),
-                              });
-                              textInputRef.current?.focus();
-                            }}
-                            aria-label={`Reply to message from ${senderHandle}`}
-                            className="opacity-70 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100 p-1.5 rounded-full cursor-pointer studio-smooth shrink-0"
-                            style={{
-                              color: 'var(--studio-ink-muted)',
-                              backgroundColor: 'var(--studio-surface-muted)',
-                            }}
-                          >
-                            <Reply size={12} />
-                          </button>
                         </div>
                       </div>
+
+                      {isFailed && (
+                        <div
+                          className="mt-1 px-1 flex items-center gap-2 text-[11px] font-medium"
+                          aria-live="polite"
+                        >
+                          <span className="inline-flex items-center gap-1 text-red-500">
+                            <AlertCircle size={12} />
+                            <span>{msg.errorText || 'Not sent'}</span>
+                          </span>
+                          {onRetryMessage && (
+                            <button
+                              type="button"
+                              onClick={() => onRetryMessage(activeThread.id, msg.id)}
+                              className="inline-flex items-center gap-1 underline underline-offset-2 hover:opacity-80 cursor-pointer"
+                              style={{ color: 'var(--studio-ink)' }}
+                            >
+                              <RotateCcw size={11} />
+                              <span>Retry</span>
+                            </button>
+                          )}
+                          {onRemoveFailedMessage && (
+                            <button
+                              type="button"
+                              onClick={() => onRemoveFailedMessage(activeThread.id, msg.id)}
+                              className="hover:opacity-80 cursor-pointer"
+                              style={{ color: 'var(--studio-ink-muted)' }}
+                            >
+                              Delete
+                            </button>
+                          )}
+                        </div>
+                      )}
 
                       {showSeenBelow && (
                         <div
@@ -1222,6 +1853,11 @@ export function DirectMessagesView({
                                 {displaySeenAt ? `Seen · ${displaySeenAt}` : 'Seen'}
                               </span>
                             </>
+                          ) : msg.deliveryStatus === 'sending' ? (
+                            <>
+                              <Loader2 size={11} className="animate-spin" />
+                              <span>Sending…</span>
+                            </>
                           ) : (
                             <>
                               <Check size={12} />
@@ -1235,7 +1871,10 @@ export function DirectMessagesView({
                 })}
               </div>
             )}
+            </div>
+          </div>
 
+          <div className="shrink-0">
             <InstagramTypingBubble partner={partner} typingUsers={typingUsers} />
           </div>
 
@@ -1284,8 +1923,20 @@ export function DirectMessagesView({
                 <ChatGamePickerPopover
                   open={gamePickerOpen}
                   onClose={() => setGamePickerOpen(false)}
-                  onSendChatGame={handleSendGame}
-                  onOpenSoloGame={(id) => setActiveSoloGame(id)}
+                  onStartTurnGame={handleStartTurnGame}
+                />
+              </div>
+            )}
+
+            {watchInviteOpen && (
+              <div className="absolute bottom-full left-4 right-4 sm:right-auto mb-2 z-20">
+                <WatchPartyInvitePopover
+                  open={watchInviteOpen}
+                  parties={watchParties}
+                  participantsByRoom={watchParticipantsByRoom}
+                  onClose={() => setWatchInviteOpen(false)}
+                  onSelectParty={handleSendWatchInvite}
+                  onOpenWatchTogether={onOpenWatchTogether}
                 />
               </div>
             )}
@@ -1293,7 +1944,8 @@ export function DirectMessagesView({
             {mentionCandidates.length > 0 &&
               !pickerOpen &&
               !songSearchOpen &&
-              !gamePickerOpen && (
+              !gamePickerOpen &&
+              !watchInviteOpen && (
                 <div className="absolute bottom-full left-4 right-4 sm:right-auto mb-2 z-20">
                   <MentionAutocompletePopover
                     candidates={mentionCandidates}
@@ -1406,7 +2058,7 @@ export function DirectMessagesView({
                 className="flex-1 min-w-0 px-2 py-1 text-sm bg-transparent focus:outline-none"
               />
 
-              <div className="flex items-center gap-1 shrink-0">
+              <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
@@ -1436,12 +2088,27 @@ export function DirectMessagesView({
                     setGamePickerOpen((v) => !v);
                     setPickerOpen(false);
                     setSongSearchOpen(false);
+                    setWatchInviteOpen(false);
                   }}
-                  aria-label="Open chat mini-games"
-                  title="Mini-games (/game)"
+                  aria-label="Open 1v1 DM games"
+                  title="1v1 Games (/game)"
                   className="p-1.5 rounded-full hover:opacity-75 cursor-pointer shrink-0"
                 >
                   <Gamepad2 size={16} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWatchInviteOpen((v) => !v);
+                    setPickerOpen(false);
+                    setSongSearchOpen(false);
+                    setGamePickerOpen(false);
+                  }}
+                  aria-label="Share Watch Party invite"
+                  title="Share Watch Party invite (/watch)"
+                  className="p-1.5 rounded-full hover:opacity-75 cursor-pointer shrink-0"
+                >
+                  <Tv size={16} />
                 </button>
 
                 <button
@@ -1451,26 +2118,25 @@ export function DirectMessagesView({
                     (!draft.trim() && !selectedSticker && !stagedImageUrl)
                   }
                   aria-label="Send direct message"
-                  className="ml-1 px-3 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1 studio-smooth cursor-pointer disabled:opacity-40 shrink-0"
+                  className="ml-0.5 sm:ml-1 px-2.5 sm:px-3 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1 studio-smooth cursor-pointer disabled:opacity-40 shrink-0"
                   style={{
                     backgroundColor: 'var(--studio-accent)',
                     color: 'var(--studio-accent-ink)',
                   }}
                 >
                   <Send size={13} />
-                  <span>Send</span>
+                  <span className="hidden sm:inline">Send</span>
                 </button>
               </div>
             </div>
           </form>
         </div>
       ) : (
-        <div className="md:col-span-8 flex items-center justify-center p-10 text-sm opacity-70">
+        <div className="md:col-span-8 flex items-center justify-center p-10 text-sm opacity-70 min-h-0 overflow-hidden">
           Select a conversation to begin messaging.
         </div>
       )}
 
-      <SoloGameModal gameId={activeSoloGame} onClose={() => setActiveSoloGame(null)} />
       <ChatImageLightbox imageUrl={lightboxUrl} onClose={() => setLightboxUrl(null)} />
     </div>
   );

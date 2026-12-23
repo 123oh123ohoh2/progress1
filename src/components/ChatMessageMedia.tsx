@@ -8,16 +8,21 @@ import {
   Play,
   Search,
   Sparkles,
+  Tv,
+  Users,
   X,
 } from 'lucide-react';
 import { searchSpotifyTracks } from '../services/progressApi';
 import { parseRichMessageSegments } from '../utils/backendAdapter';
+import { buildWatchInviteData, normalizeRoomCode } from '../utils/watchParty';
 import type {
   ChatGameData,
   ChatReplyRef,
   ChatSongData,
   MakerProfile,
   SpotifySearchTrack,
+  WatchInviteData,
+  WatchParty,
 } from '../types/studio';
 import { MakerAvatar } from './MakerAvatar';
 
@@ -80,7 +85,7 @@ export function ChatRichMessageText({
   if (segments.length === 0) return null;
 
   return (
-    <span className="whitespace-pre-wrap break-words">
+    <span className="whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
       {segments.map((seg, idx) => {
         if (seg.type === 'text') {
           return <span key={idx}>{seg.text}</span>;
@@ -217,7 +222,7 @@ export function ChatReplyQuote({
           onJump?.(replyTo.id);
         }
       }}
-      className="w-full text-left mb-1.5 px-2.5 py-1.5 rounded-xl border-l-2 flex items-center gap-2 text-xs transition-opacity hover:opacity-90 cursor-pointer"
+      className="w-full max-w-full min-w-0 overflow-hidden text-left mb-1.5 px-2.5 py-1.5 rounded-xl border-l-2 flex items-center gap-2 text-xs transition-opacity hover:opacity-90 cursor-pointer"
       style={{
         borderLeftColor: inverted ? 'var(--studio-accent-ink)' : 'var(--studio-accent)',
         backgroundColor: inverted
@@ -298,7 +303,7 @@ export function ChatSongCard({ song }: { song: ChatSongData }) {
       href={href}
       target="_blank"
       rel="noopener noreferrer"
-      className="mt-1.5 flex items-center gap-3 p-2.5 rounded-2xl border max-w-xs studio-smooth hover:opacity-95"
+      className="mt-1.5 flex items-center gap-3 p-2.5 rounded-2xl border w-full max-w-xs min-w-0 studio-smooth hover:opacity-95"
       style={{
         backgroundColor: 'var(--studio-surface-muted)',
         borderColor: 'var(--studio-border)',
@@ -376,7 +381,7 @@ export function ChatGameCard({
 
   return (
     <div
-      className="mt-1.5 p-3 rounded-2xl border max-w-sm space-y-2.5"
+      className="mt-1.5 p-3 rounded-2xl border w-full max-w-sm min-w-0 space-y-2.5"
       style={{
         backgroundColor: 'var(--studio-surface-muted)',
         borderColor: 'var(--studio-border)',
@@ -461,7 +466,7 @@ export function ChatImageAttachment({
     <button
       type="button"
       onClick={() => onOpen(imageUrl)}
-      className="mt-1.5 block rounded-2xl overflow-hidden border max-w-xs cursor-zoom-in studio-smooth hover:opacity-95"
+      className="mt-1.5 block rounded-2xl overflow-hidden border max-w-full sm:max-w-xs cursor-zoom-in studio-smooth hover:opacity-95"
       style={{
         borderColor: 'var(--studio-border)',
         backgroundColor: 'var(--studio-surface-muted)',
@@ -581,6 +586,11 @@ export function InstagramTypingBubble({
   typingUsers: string[];
 }) {
   const isOpen = typingUsers.length > 0;
+  const lastTyperRef = useRef('');
+  if (typingUsers[0]) {
+    lastTyperRef.current = typingUsers[0];
+  }
+  const activeTyper = typingUsers[0] || lastTyperRef.current || partner?.handle || 'someone';
 
   return (
     <div
@@ -588,32 +598,41 @@ export function InstagramTypingBubble({
       data-open={isOpen ? 'true' : 'false'}
       aria-live="polite"
       aria-hidden={!isOpen}
-      aria-label={isOpen ? `@${typingUsers[0]} is typing` : undefined}
+      aria-label={isOpen ? `@${activeTyper} is typing` : undefined}
     >
-      <div className="overflow-hidden">
-        <div className="flex items-end gap-2 pt-2 pb-0.5">
+      <div className="overflow-hidden min-h-0">
+        <div className="flex items-center gap-2 px-4 sm:px-5 pt-1 pb-2.5">
           {partner && (
-            <div className="w-6 shrink-0 flex items-end">
+            <div className="w-6 shrink-0 flex items-center">
               <MakerAvatar maker={partner} size="xs" />
             </div>
           )}
           <div
-            className="px-3.5 py-2.5 rounded-[20px] rounded-bl-[6px] inline-flex items-center gap-[5px]"
-            style={{ backgroundColor: 'var(--studio-surface-muted)' }}
+            className="px-3 py-2 rounded-[18px] rounded-bl-[6px] inline-flex items-center gap-[5px] border"
+            style={{
+              backgroundColor: 'var(--studio-surface-muted)',
+              borderColor: 'var(--studio-border)',
+            }}
           >
             <span
-              className="w-[7px] h-[7px] rounded-full animate-typing-dot"
+              className="w-1.5 h-1.5 rounded-full animate-typing-dot"
               style={{ backgroundColor: 'var(--studio-ink-muted)', animationDelay: '0ms' }}
             />
             <span
-              className="w-[7px] h-[7px] rounded-full animate-typing-dot"
+              className="w-1.5 h-1.5 rounded-full animate-typing-dot"
               style={{ backgroundColor: 'var(--studio-ink-muted)', animationDelay: '160ms' }}
             />
             <span
-              className="w-[7px] h-[7px] rounded-full animate-typing-dot"
+              className="w-1.5 h-1.5 rounded-full animate-typing-dot"
               style={{ backgroundColor: 'var(--studio-ink-muted)', animationDelay: '320ms' }}
             />
           </div>
+          <span
+            className="text-[11px] font-medium truncate"
+            style={{ color: 'var(--studio-ink-muted)' }}
+          >
+            @{activeTyper} is typing
+          </span>
         </div>
       </div>
     </div>
@@ -885,4 +904,264 @@ export function resizeChatImageToDataUrl(
     };
     reader.readAsDataURL(file);
   });
+}
+
+export function ChatWatchInviteCard({
+  invite,
+  liveParties = [],
+  viewerCountsByRoom = {},
+  onJoinWatchParty,
+}: {
+  invite: WatchInviteData;
+  liveParties?: WatchParty[];
+  viewerCountsByRoom?: Record<string, number>;
+  onJoinWatchParty?: (partyCode: string) => void;
+}) {
+  const code = normalizeRoomCode(invite.partyCode);
+  const matchingParty = liveParties.find((p) => normalizeRoomCode(p.code) === code);
+  const isEnded = Boolean(matchingParty?.ended);
+  const currentItem = matchingParty
+    ? matchingParty.queue.find((q) => q.id === matchingParty.playback.currentItemId) ??
+      matchingParty.queue[0] ??
+      null
+    : null;
+  const displayTitle = matchingParty?.title || invite.partyTitle;
+  const displayMedia = currentItem?.title || invite.mediaTitle;
+  const displayThumb =
+    (currentItem?.sourceType === 'youtube' ? currentItem.thumbnailUrl : undefined) ||
+    (invite.sourceType === 'youtube' ? invite.thumbnailUrl : undefined);
+  const liveCount = viewerCountsByRoom[code];
+  const viewerCount = typeof liveCount === 'number' && liveCount > 0 ? liveCount : invite.viewerCount;
+
+  return (
+    <div
+      className="mt-1.5 w-full max-w-[304px] rounded-2xl border overflow-hidden"
+      style={{
+        backgroundColor: 'var(--studio-surface)',
+        borderColor: 'var(--studio-border)',
+        color: 'var(--studio-ink)',
+      }}
+      data-testid="watch-invite-card"
+    >
+      <div className="p-3 flex items-start gap-3">
+        {displayThumb ? (
+          <img
+            src={displayThumb}
+            alt={displayMedia || displayTitle}
+            referrerPolicy="no-referrer"
+            className="w-16 h-11 rounded-lg object-cover shrink-0"
+          />
+        ) : (
+          <div
+            className="w-11 h-11 rounded-xl flex items-center justify-center shrink-0"
+            style={{
+              backgroundColor: 'var(--studio-surface-muted)',
+              color: isEnded ? 'var(--studio-ink-muted)' : 'var(--studio-accent)',
+            }}
+          >
+            <Tv size={18} />
+          </div>
+        )}
+
+        <div className="min-w-0 flex-1">
+          <div
+            className="flex items-center gap-1.5 text-[11px] font-mono-tabular truncate"
+            style={{ color: 'var(--studio-ink-muted)' }}
+          >
+            <span
+              className="font-semibold"
+              style={{ color: isEnded ? 'var(--studio-ink-muted)' : 'var(--studio-accent)' }}
+            >
+              Watch Party
+            </span>
+            <span aria-hidden="true">·</span>
+            <span className="truncate">#{code}</span>
+            {typeof viewerCount === 'number' && viewerCount > 0 && !isEnded && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="inline-flex items-center gap-0.5 shrink-0">
+                  <Users size={10} />
+                  {viewerCount}
+                </span>
+              </>
+            )}
+          </div>
+          <div className="text-sm font-semibold truncate mt-0.5">{displayTitle}</div>
+          {displayMedia && (
+            <div
+              className="text-xs truncate mt-0.5"
+              style={{ color: 'var(--studio-ink-muted)' }}
+            >
+              {displayMedia}
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div
+        className="px-3 py-2 border-t flex items-center justify-between gap-2"
+        style={{
+          borderColor: 'var(--studio-border)',
+          backgroundColor: 'var(--studio-surface-muted)',
+        }}
+      >
+        <span
+          className="text-[11px] truncate"
+          style={{ color: 'var(--studio-ink-muted)' }}
+        >
+          {isEnded
+            ? 'This watch party ended'
+            : invite.hostHandle
+            ? `Hosted by @${invite.hostHandle}`
+            : 'Open room'}
+        </span>
+        <button
+          type="button"
+          disabled={isEnded || !onJoinWatchParty}
+          onClick={() => onJoinWatchParty?.(code)}
+          className="px-3 py-1 rounded-lg text-xs font-semibold studio-smooth cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+          style={{
+            backgroundColor: isEnded ? 'var(--studio-surface)' : 'var(--studio-accent)',
+            color: isEnded ? 'var(--studio-ink-muted)' : 'var(--studio-accent-ink)',
+          }}
+        >
+          {isEnded ? 'Ended' : 'Join Party'}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function WatchPartyInvitePopover({
+  open,
+  parties,
+  participantsByRoom = {},
+  onClose,
+  onSelectParty,
+  onOpenWatchTogether,
+}: {
+  open: boolean;
+  parties: WatchParty[];
+  participantsByRoom?: Record<string, { handle: string }[]>;
+  onClose: () => void;
+  onSelectParty: (invite: WatchInviteData) => void;
+  onOpenWatchTogether?: () => void;
+}) {
+  if (!open) return null;
+
+  const activeParties = parties.filter((p) => !p.ended);
+
+  return (
+    <div
+      className="w-full sm:w-[340px] rounded-2xl border shadow-xl overflow-hidden"
+      style={{
+        backgroundColor: 'var(--studio-surface)',
+        borderColor: 'var(--studio-border)',
+      }}
+    >
+      <div
+        className="px-3.5 py-2.5 border-b flex items-center justify-between gap-2"
+        style={{
+          backgroundColor: 'var(--studio-surface-muted)',
+          borderColor: 'var(--studio-border)',
+        }}
+      >
+        <div className="flex items-center gap-2 text-xs font-semibold">
+          <Tv size={14} style={{ color: 'var(--studio-accent)' }} />
+          <span>Share Watch Party Invite</span>
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          aria-label="Close watch party invite picker"
+          className="p-1 rounded-lg hover:opacity-75 cursor-pointer"
+        >
+          <X size={14} />
+        </button>
+      </div>
+
+      <div className="p-2.5 max-h-60 overflow-y-auto studio-scrollbar space-y-1.5">
+        {activeParties.length === 0 ? (
+          <div className="py-5 px-3 text-center space-y-2.5">
+            <p className="text-xs" style={{ color: 'var(--studio-ink-muted)' }}>
+              No live watch parties right now.
+            </p>
+            {onOpenWatchTogether && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onOpenWatchTogether();
+                }}
+                className="px-3 py-1.5 rounded-lg text-xs font-semibold studio-smooth cursor-pointer"
+                style={{
+                  backgroundColor: 'var(--studio-accent)',
+                  color: 'var(--studio-accent-ink)',
+                }}
+              >
+                Open Watch Together
+              </button>
+            )}
+          </div>
+        ) : (
+          activeParties.map((party) => {
+            const code = normalizeRoomCode(party.code);
+            const currentItem =
+              party.queue.find((q) => q.id === party.playback.currentItemId) ??
+              party.queue[0] ??
+              null;
+            const viewerCount = participantsByRoom[code]?.length ?? 0;
+
+            return (
+              <button
+                key={code}
+                type="button"
+                onClick={() => onSelectParty(buildWatchInviteData(party, viewerCount))}
+                className="w-full p-2.5 rounded-xl flex items-center gap-2.5 text-left studio-smooth cursor-pointer hover:opacity-90 border"
+                style={{
+                  backgroundColor: 'var(--studio-surface-muted)',
+                  borderColor: 'var(--studio-border)',
+                }}
+              >
+                {currentItem?.sourceType === 'youtube' && currentItem.thumbnailUrl ? (
+                  <img
+                    src={currentItem.thumbnailUrl}
+                    alt={currentItem.title}
+                    referrerPolicy="no-referrer"
+                    className="w-12 h-8 rounded-md object-cover shrink-0"
+                  />
+                ) : (
+                  <div
+                    className="w-9 h-9 rounded-lg flex items-center justify-center shrink-0"
+                    style={{
+                      backgroundColor: 'var(--studio-surface)',
+                      color: 'var(--studio-accent)',
+                    }}
+                  >
+                    <Tv size={15} />
+                  </div>
+                )}
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-semibold truncate">{party.title}</div>
+                  <div
+                    className="text-[11px] truncate"
+                    style={{ color: 'var(--studio-ink-muted)' }}
+                  >
+                    {currentItem ? currentItem.title : `#${code}`}
+                    {viewerCount > 0 ? ` · ${viewerCount} watching` : ''}
+                  </div>
+                </div>
+                <span
+                  className="text-[11px] font-semibold shrink-0"
+                  style={{ color: 'var(--studio-accent)' }}
+                >
+                  Send
+                </span>
+              </button>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
 }

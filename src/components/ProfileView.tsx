@@ -15,6 +15,7 @@ import {
   Palette,
   RefreshCw,
   Shield,
+  ShieldCheck,
   Sparkles,
   Trash2,
   User,
@@ -63,6 +64,7 @@ import {
 import { MakerAvatar } from './MakerAvatar';
 import { PinSpecimenVisual } from './PinSpecimenVisual';
 import { SpotifyGlyph, SpotifyNowPlayingCard } from './SpotifyNowPlayingCard';
+import { notifyListenSessionChanged } from './SpotifyListenMiniPlayer';
 import { StickerPicker } from './StickerPicker';
 import {
   BADGE_DEFINITIONS,
@@ -70,7 +72,9 @@ import {
   DisplayBadgeIcon,
   RichBioText,
   SpotifyEmbedCard,
+  resolveUserBadges,
 } from './UserBadges';
+import { AdminPanel, hasAdminAccess } from './AdminPanel';
 
 export type ProfileMainTab = 'profile' | 'stats' | 'settings';
 export type ProfileSettingsTab =
@@ -80,7 +84,8 @@ export type ProfileSettingsTab =
   | 'appearance'
   | 'privacy'
   | 'integrations'
-  | 'beta';
+  | 'beta'
+  | 'admin';
 
 interface ProfileViewProps {
   me: MakerProfile;
@@ -90,9 +95,12 @@ interface ProfileViewProps {
   boards: SavedBoard[];
   preferences: StudioPreferences;
   isLiveSession?: boolean;
+  isDemoMode?: boolean;
   initialTab?: ProfileMainTab;
   initialSettingsTab?: ProfileSettingsTab;
+  dailyPrompt?: string | null;
   onOpenPin: (pinId: string) => void;
+  onDeletePin?: (pinId: string) => void;
   onOpenComposer: () => void;
   onOpenPublicProfile: (handle: string) => void;
   onSelectAvatarSticker: (stickerUrl: string) => void;
@@ -104,6 +112,14 @@ interface ProfileViewProps {
   onUpdatePreferences?: (updates: Partial<StudioPreferences>) => void;
   onSelectTheme?: (themeId: ThemeId) => void;
   onDeleteAccount?: () => Promise<boolean>;
+  onUpdateMemberRole?: (makerId: string, adminRole: string) => Promise<boolean> | void;
+  onToggleMemberBadge?: (makerId: string, badgeId: string) => Promise<boolean> | void;
+  onUpdateDailyPrompt?: (prompt: string | null) => void;
+  canReturnToLive?: boolean;
+  onEnterDemo?: () => void;
+  onExitDemo?: () => void;
+  onResetDemo?: () => void;
+  onOpenExplore?: () => void;
 }
 
 const TIMEZONES = [
@@ -193,9 +209,12 @@ export function ProfileView({
   boards,
   preferences,
   isLiveSession = false,
+  isDemoMode = false,
   initialTab,
   initialSettingsTab,
+  dailyPrompt = null,
   onOpenPin,
+  onDeletePin,
   onOpenComposer,
   onOpenPublicProfile,
   onSelectAvatarSticker,
@@ -207,6 +226,14 @@ export function ProfileView({
   onUpdatePreferences,
   onSelectTheme,
   onDeleteAccount,
+  onUpdateMemberRole,
+  onToggleMemberBadge,
+  onUpdateDailyPrompt,
+  canReturnToLive = false,
+  onEnterDemo,
+  onExitDemo,
+  onResetDemo,
+  onOpenExplore,
 }: ProfileViewProps) {
   const [activeTab, setActiveTab] = useState<ProfileMainTab>(initialTab ?? 'profile');
   const [activeSettingsTab, setActiveSettingsTab] = useState<ProfileSettingsTab>(
@@ -348,9 +375,12 @@ export function ProfileView({
   const followersCount = me.followersCount ?? me.followers?.length ?? 0;
   const followingCount = me.followingCount ?? me.followingHandles?.length ?? 0;
   const isBetaTester =
-    (Array.isArray(me.badges) && me.badges.includes('tester')) ||
+    (Array.isArray(me.badges) &&
+      (me.badges.includes('tester') || me.badges.includes('beta_access'))) ||
     me.adminRole === 'owner' ||
     !isLiveSession;
+  const resolvedMyBadges = useMemo(() => resolveUserBadges(me), [me]);
+  const isAdmin = hasAdminAccess(me, isLiveSession);
 
   const bookmarkedPins = useMemo(() => {
     const pinMap = Object.fromEntries(allPins.map((p) => [p.id, p]));
@@ -711,6 +741,28 @@ export function ProfileView({
                   style={{ color: 'var(--studio-ink-muted)' }}
                 >
                   <span>@{me.handle} · {me.statusText}</span>
+                  {me.online &&
+                    preferences.showMoodStatuses !== false &&
+                    me.customMood &&
+                    (me.customMood.text || me.customMood.stickerUrl) && (
+                    <>
+                      <span>·</span>
+                      <span
+                        className="inline-flex items-center gap-1.5 font-sans font-medium"
+                        style={{ color: 'var(--studio-ink)' }}
+                      >
+                        {me.customMood.stickerUrl && (
+                          <img
+                            src={me.customMood.stickerUrl}
+                            alt=""
+                            referrerPolicy="no-referrer"
+                            className="w-4 h-4 object-contain shrink-0"
+                          />
+                        )}
+                        <span>{me.customMood.text || 'Mood'}</span>
+                      </span>
+                    </>
+                  )}
                   {normalizedRoblox?.inlineLabel && (
                     <>
                       <span>·</span>
@@ -756,7 +808,7 @@ export function ProfileView({
                   )}
                 </p>
 
-                {/* Primary Profile Action Buttons: Switch Cat Avatar + View Public Profile + Sign out */}
+                {/* Primary Profile Action Buttons: Switch Cat Avatar + Upload Photo + View Public Profile + Sign out */}
                 <div className="mt-3.5 flex flex-wrap items-center gap-2">
                   <button
                     type="button"
@@ -968,7 +1020,7 @@ export function ProfileView({
                 </span>
               </div>
               <BadgeInventory
-                badges={me.badges}
+                badges={resolvedMyBadges}
                 activeDisplayBadge={me.displayBadge}
                 interactive
                 onSelectDisplayBadge={handleEquipBadge}
@@ -1058,6 +1110,7 @@ export function ProfileView({
                             setMyListenSession(created);
                             playListenTogetherSound();
                             showToast('Listen Together session started!');
+                            notifyListenSessionChanged();
                           } else {
                             showToast('Could not start Listen Together session.');
                           }
@@ -1069,6 +1122,7 @@ export function ProfileView({
                           setListenBusy(false);
                           setMyListenSession(null);
                           showToast('Ended Listen Together session.');
+                          notifyListenSessionChanged();
                         },
                       }
                     : undefined
@@ -1544,6 +1598,9 @@ export function ProfileView({
               { id: 'privacy', label: 'Privacy', icon: Shield },
               { id: 'integrations', label: 'Integrations', icon: ExternalLink },
               { id: 'beta', label: 'Beta', icon: FlaskConical },
+              ...(isAdmin
+                ? [{ id: 'admin' as const, label: 'Admin Panel', icon: ShieldCheck }]
+                : []),
             ].map((sub) => {
               const Icon = sub.icon;
               const active = activeSettingsTab === sub.id;
@@ -2240,6 +2297,35 @@ export function ProfileView({
                       className="w-4 h-4 rounded"
                     />
                   </label>
+
+                  <label
+                    className="flex items-center justify-between p-3 rounded-xl border cursor-pointer"
+                    style={{
+                      backgroundColor: 'var(--studio-surface-muted)',
+                      borderColor: 'var(--studio-border)',
+                    }}
+                  >
+                    <div>
+                      <span className="block text-xs font-semibold">Show Status &amp; Moods</span>
+                      <span className="text-[11px]" style={{ color: 'var(--studio-ink-muted)' }}>
+                        Show custom mood statuses and DM notes only. Watch Together, Spotify, and Roblox stay visible.
+                      </span>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={preferences.showMoodStatuses !== false}
+                      onChange={(e) => {
+                        const enabled = e.target.checked;
+                        onUpdatePreferences?.({ showMoodStatuses: enabled });
+                        showToast(
+                          enabled
+                            ? 'Status & moods enabled.'
+                            : 'Status & moods hidden (activities stay visible).'
+                        );
+                      }}
+                      className="w-4 h-4 rounded cursor-pointer"
+                    />
+                  </label>
                 </div>
               </div>
             )}
@@ -2511,6 +2597,35 @@ export function ProfileView({
                   </p>
                 </div>
               </div>
+            )}
+
+            {/* SETTINGS: ADMIN PANEL */}
+            {activeSettingsTab === 'admin' && (
+              <AdminPanel
+                me={me}
+                makers={Object.values(makersById)}
+                pins={allPins}
+                preferences={preferences}
+                dailyPrompt={dailyPrompt}
+                isLiveSession={isLiveSession}
+                isDemoMode={isDemoMode}
+                onOpenPin={onOpenPin}
+                onDeletePin={(pinId) => onDeletePin?.(pinId)}
+                onOpenPublicProfile={onOpenPublicProfile}
+                onUpdateMemberRole={(makerId, adminRole) =>
+                  onUpdateMemberRole?.(makerId, adminRole)
+                }
+                onToggleMemberBadge={(makerId, badgeId) =>
+                  onToggleMemberBadge?.(makerId, badgeId)
+                }
+                onUpdateDailyPrompt={(prompt) => onUpdateDailyPrompt?.(prompt)}
+                onUpdatePreferences={(patch) => onUpdatePreferences?.(patch)}
+                canReturnToLive={canReturnToLive}
+                onEnterDemo={onEnterDemo}
+                onExitDemo={onExitDemo}
+                onResetDemo={onResetDemo}
+                onOpenExplore={onOpenExplore}
+              />
             )}
           </div>
         </div>

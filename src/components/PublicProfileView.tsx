@@ -35,6 +35,7 @@ import {
   DisplayBadgeIcon,
   RichBioText,
   SpotifyEmbedCard,
+  resolveUserBadges,
 } from './UserBadges';
 
 interface PublicProfileViewProps {
@@ -379,6 +380,27 @@ export function PublicProfileView({
                   style={{ color: 'var(--studio-ink-muted)' }}
                 >
                   <span>@{maker.handle}</span>
+                  {maker.online &&
+                    maker.customMood &&
+                    (maker.customMood.text || maker.customMood.stickerUrl) && (
+                    <>
+                      <span>·</span>
+                      <span
+                        className="inline-flex items-center gap-1.5 font-sans font-medium"
+                        style={{ color: 'var(--studio-ink)' }}
+                      >
+                        {maker.customMood.stickerUrl && (
+                          <img
+                            src={maker.customMood.stickerUrl}
+                            alt=""
+                            referrerPolicy="no-referrer"
+                            className="w-4 h-4 object-contain shrink-0"
+                          />
+                        )}
+                        <span>{maker.customMood.text || 'Mood'}</span>
+                      </span>
+                    </>
+                  )}
                   {lastActiveText && (
                     <>
                       <span>·</span>
@@ -639,11 +661,11 @@ export function PublicProfileView({
           <div className="flex items-center justify-between">
             <h2 className="font-display text-sm font-semibold">Badges</h2>
             <span className="text-xs font-mono-tabular" style={{ color: 'var(--studio-ink-muted)' }}>
-              {maker.badges?.length || 0} earned
+              {resolveUserBadges(maker).length} earned
             </span>
           </div>
           <BadgeInventory
-            badges={maker.badges}
+            badges={resolveUserBadges(maker)}
             activeDisplayBadge={maker.displayBadge}
             interactive={false}
           />

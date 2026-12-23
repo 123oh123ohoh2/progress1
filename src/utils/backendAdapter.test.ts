@@ -1,25 +1,57 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  appendOptimisticDmMessage,
+  applyDmReadReceiptEvent,
   buildSafeRichPostHtml,
   encodeStickerMessage,
+  extractBackendLastActive,
   extractStickerFromText,
   formatClockTime,
   formatInstagramLastActive,
   getActiveMentionQuery,
   htmlToReadableText,
+  isDirectMessageBackendNotification,
   makeDmRoomId,
+  mapBackendCommentToPinComment,
   mapBackendConversationToDmThread,
   mapBackendMessageToChannelMessage,
+  mapBackendNotification,
   mapBackendPostToPin,
+  mapBackendUserToMaker,
+  markOptimisticDmMessageFailed,
+  mergeConversationsReadSnapshot,
   mergeDmThreadReadState,
   normalizeBackendCategory,
+  normalizePresenceStatus,
   normalizeRobloxPresence,
   parseBackendPostContent,
+  parsePresenceTimestampMs,
   parseRichMessageSegments,
+  pickNewestTimestamp,
+  reconcileIncomingDmMessage,
+  removeDmMessage,
+  resolveReactionEmoticon,
+  retryOptimisticDmMessage,
   stickerUrlToToken,
   textToSafeHtml,
+  toggleMessageReactionList,
 } from './backendAdapter';
+import {
+  BASE_DOCUMENT_TITLE,
+  buildTabFaviconDataUrl,
+  DEFAULT_FAVICON_URL,
+  formatTabTitle,
+  formatTabUnreadCount,
+} from './tabBadge';
+import {
+  createInitialDmGame,
+  createInitialElevatorState,
+  encodeDmGame,
+  extractDmGameFromText,
+  getDmGamePreviewText,
+  updateElevatorGameState,
+} from './dmGames';
 
 test('stickerUrlToToken and extractStickerFromText round-trip studio stickers', () => {
   const sharkUrl = '/assets/aistudio/sharkcat_f2075640.png';
@@ -201,6 +233,49 @@ test('formatInstagramLastActive formats online and offline last-active timestamp
     formatInstagramLastActive({ online: false, statusText: 'last seen 1h ago' }, now),
     'Active 1h ago'
   );
+  assert.equal(
+    formatInstagramLastActive(
+      { online: false, lastActive: now - 4 * 60_000 },
+      now
+    ),
+    'Active 4m ago'
+  );
+  assert.equal(
+    formatInstagramLastActive(
+      { online: false, lastActive: String(Math.floor((now - 12 * 60_000) / 1000)) },
+      now
+    ),
+    'Active 12m ago'
+  );
+  assert.equal(
+    formatInstagramLastActive(
+      { online: false, lastActive: '2026-12-08T12:00:00Z' },
+      now
+    ),
+    'Active 10d ago'
+  );
+  assert.ok(!Number.isNaN(parsePresenceTimestampMs(1734523200)));
+  assert.equal(
+    extractBackendLastActive({ lastSeenAt: '2026-12-18T11:56:00Z' }),
+    '2026-12-18T11:56:00.000Z'
+  );
+  assert.equal(
+    pickNewestTimestamp('2026-12-18T10:00:00Z', '2026-12-18T11:56:00Z'),
+    '2026-12-18T11:56:00.000Z'
+  );
+  const mappedPeer = mapBackendUserToMaker(
+    { id: 'u-1', username: 'Alex', last_seen: '2026-12-18T11:56:00Z' },
+    null,
+    { alex: 'online' }
+  );
+  assert.equal(mappedPeer.online, true);
+  assert.equal(mappedPeer.lastActive, '2026-12-18T11:56:00.000Z');
+  const dmWithIso = mapBackendConversationToDmThread(
+    { room: 'dm:alex:sora', with: 'alex' },
+    [{ id: 'm1', room: 'dm:alex:sora', author: 'alex', body: 'yo', time: '2026-12-18T11:56:00Z' }],
+    'sora'
+  );
+  assert.equal(dmWithIso.messages[0]?.createdAtIso, '2026-12-18T11:56:00Z');
 });
 
 test('parseRichMessageSegments splits @username mentions and URLs accurately without false positives', () => {
@@ -416,6 +491,543 @@ test('mergeDmThreadReadState preserves local seenByPeer/seenAt and upgrades fals
   assert.equal(merged.messages[2]?.id, 'm3');
 });
 
+test('mapBackendCommentToPinComment preserves imageUrl separately from stickerUrl', () => {
+  const withImageAndSticker = mapBackendCommentToPinComment(
+    {
+      id: 'c-img',
+      postId: 'p-1',
+      author: 'kaelen',
+      body: 'fresh print :sharkcat:',
+      image: 'https://example.com/comment-photo.jpg',
+      time: '2026-12-20T12:00:00Z',
+    },
+    {}
+  );
+  assert.equal(withImageAndSticker.text, 'fresh print');
+  assert.equal(withImageAndSticker.stickerUrl, '/assets/aistudio/sharkcat_f2075640.png');
+  assert.equal(withImageAndSticker.imageUrl, 'https://example.com/comment-photo.jpg');
+
+  const imageOnly = mapBackendCommentToPinComment(
+    {
+      id: 'c-only-img',
+      postId: 'p-1',
+      author: 'kaelen',
+      body: '',
+      image: 'https://example.com/only-photo.jpg',
+      time: '2026-12-20T12:05:00Z',
+    },
+    {}
+  );
+  assert.equal(imageOnly.text, '');
+  assert.equal(imageOnly.stickerUrl, undefined);
+  assert.equal(imageOnly.imageUrl, 'https://example.com/only-photo.jpg');
+});
+
+test('appendOptimisticDmMessage and reconcileIncomingDmMessage confirm send receipts without duplicates and track unread state', () => {
+  const initial = [
+    {
+      id: 'dm:alex:own',
+      participantId: 'alex',
+      unreadCount: 1,
+      messages: [
+        { id: 'm1', senderId: 'alex', text: 'yo', createdAt: '10:00 AM', seenByPeer: false },
+      ],
+    },
+  ];
+
+  const withOptimistic = appendOptimisticDmMessage(initial, {
+    room: 'dm:alex:own',
+    senderId: 'own',
+    tempId: 'opt-1',
+    nowIso: '2026-12-21T10:01:00Z',
+    message: { text: 'hey alex', msgType: 'text' },
+  });
+  assert.equal(withOptimistic[0]?.unreadCount, 0);
+  assert.equal(withOptimistic[0]?.messages.length, 2);
+  assert.equal(withOptimistic[0]?.messages[1]?.deliveryStatus, 'sending');
+
+  const afterEcho = reconcileIncomingDmMessage(
+    withOptimistic,
+    {
+      id: 'srv-2',
+      room: 'dm:alex:own',
+      author: 'own',
+      body: 'hey alex',
+      time: '2026-12-21T10:01:02Z',
+    },
+    { currentUsername: 'own', isActivelyOpen: true }
+  );
+  assert.equal(afterEcho[0]?.messages.length, 2);
+  assert.equal(afterEcho[0]?.messages[1]?.id, 'srv-2');
+  assert.equal(afterEcho[0]?.messages[1]?.deliveryStatus, 'sent');
+  assert.equal(afterEcho[0]?.messages[1]?.seenByPeer, false);
+
+  // Incoming peer reply while DM is NOT open increments unread AND marks prior outgoing as seen
+  const afterBackgroundReply = reconcileIncomingDmMessage(
+    afterEcho,
+    {
+      id: 'srv-3',
+      room: 'dm:alex:own',
+      author: 'alex',
+      body: 'got it!',
+      time: '2026-12-21T10:02:00Z',
+    },
+    { currentUsername: 'own', isActivelyOpen: false }
+  );
+  assert.equal(afterBackgroundReply[0]?.unreadCount, 1);
+  assert.equal(afterBackgroundReply[0]?.messages[1]?.seenByPeer, true);
+
+  // Brand new DM room from someone not yet in threads creates a new thread
+  const withNewSender = reconcileIncomingDmMessage(
+    afterBackgroundReply,
+    {
+      id: 'srv-99',
+      room: 'dm:nadia:own',
+      author: 'nadia',
+      body: 'new thread hi',
+      time: '2026-12-21T10:05:00Z',
+    },
+    { currentUsername: 'own', isActivelyOpen: false }
+  );
+  assert.equal(withNewSender.length, 2);
+  assert.equal(withNewSender[0]?.id, 'dm:nadia:own');
+  assert.equal(withNewSender[0]?.participantId, 'nadia');
+  assert.equal(withNewSender[0]?.unreadCount, 1);
+});
+
+test('applyDmReadReceiptEvent distinguishes self read from peer read receipts', () => {
+  const threads = [
+    {
+      id: 'dm:alex:own',
+      participantId: 'alex',
+      unreadCount: 2,
+      messages: [
+        {
+          id: 'm1',
+          senderId: 'own',
+          text: 'check this',
+          createdAt: '10:00 AM',
+          createdAtIso: '2026-12-21T10:00:00Z',
+          seenByPeer: false,
+        },
+        {
+          id: 'm2',
+          senderId: 'own',
+          text: 'later ping',
+          createdAt: '10:10 AM',
+          createdAtIso: '2026-12-21T10:10:00Z',
+          seenByPeer: false,
+        },
+      ],
+    },
+  ];
+
+  // Self read clears unreadCount without falsely marking outgoing as seenByPeer
+  const afterSelf = applyDmReadReceiptEvent(threads, {
+    room: 'dm:alex:own',
+    reader: 'Own',
+    currentUsername: 'own',
+    readAtIso: '2026-12-21T10:05:00Z',
+  });
+  assert.equal(afterSelf[0]?.unreadCount, 0);
+  assert.equal(afterSelf[0]?.messages[0]?.seenByPeer, false);
+
+  // Peer read up to 10:05 marks m1 seen, leaves m2 (10:10) unseen
+  const afterPeer = applyDmReadReceiptEvent(afterSelf, {
+    room: 'dm:alex:own',
+    reader: 'alex',
+    currentUsername: 'own',
+    readAtIso: '2026-12-21T10:05:00Z',
+  });
+  assert.equal(afterPeer[0]?.messages[0]?.seenByPeer, true);
+  assert.equal(afterPeer[0]?.messages[1]?.seenByPeer, false);
+});
+
+test('mergeConversationsReadSnapshot syncs peer cursors, guards recently read open DMs, and infers read from chronological peer replies', () => {
+  const inferred = mapBackendConversationToDmThread(
+    { room: 'dm:alex:own', with: 'alex' },
+    [
+      { id: 'm1', room: 'dm:alex:own', author: 'own', body: 'older', time: '2026-12-21T09:00:00Z' },
+      { id: 'm2', room: 'dm:alex:own', author: 'alex', body: 'replied', time: '2026-12-21T09:01:00Z' },
+      { id: 'm3', room: 'dm:alex:own', author: 'own', body: 'newest unseen', time: '2026-12-21T09:05:00Z' },
+    ],
+    'own'
+  );
+  assert.equal(inferred.messages[0]?.seenByPeer, true);
+  assert.equal(inferred.messages[2]?.seenByPeer, false);
+  assert.equal(inferred.unreadCount, 0);
+
+  const snapshot = mergeConversationsReadSnapshot(
+    [inferred],
+    [
+      {
+        room: 'dm:alex:own',
+        with: 'alex',
+        lastReadBy: { alex: '2026-12-21T09:06:00Z' },
+        unreadCount: 1,
+      },
+      {
+        room: 'dm:nadia:own',
+        with: 'nadia',
+        unreadCount: 1,
+        lastMessage: {
+          id: 'n1',
+          author: 'nadia',
+          body: 'hello',
+          time: '2026-12-21T09:07:00Z',
+        },
+      },
+    ],
+    {
+      currentUsername: 'own',
+      activeDmRoomId: 'dm:alex:own',
+      isViewingActiveDm: true,
+    }
+  );
+  assert.equal(snapshot.changed, true);
+  const alexThread = snapshot.nextThreads.find((t) => t.id === 'dm:alex:own');
+  const nadiaThread = snapshot.nextThreads.find((t) => t.id === 'dm:nadia:own');
+  assert.equal(alexThread?.unreadCount, 0);
+  assert.equal(alexThread?.messages[2]?.seenByPeer, true);
+  assert.equal(nadiaThread?.unreadCount, 1);
+  assert.equal(nadiaThread?.messages[0]?.text, 'hello');
+});
+
+test('normalizePresenceStatus handles casing and status variants cleanly', () => {
+  assert.equal(normalizePresenceStatus('ONLINE'), 'online');
+  assert.equal(normalizePresenceStatus('Active Now'), 'online');
+  assert.equal(normalizePresenceStatus(true), 'online');
+  assert.equal(normalizePresenceStatus('Away'), 'idle');
+  assert.equal(normalizePresenceStatus('idle'), 'idle');
+  assert.equal(normalizePresenceStatus('offline'), 'offline');
+  assert.equal(normalizePresenceStatus(null), 'offline');
+});
+
+test('mergeConversationsReadSnapshot handles image-only lastMessage and prevents duplicate stubs within 10s', () => {
+  const existing = [
+    {
+      id: 'dm:alex:own',
+      participantId: 'alex',
+      unreadCount: 0,
+      messages: [
+        {
+          id: 'ws-msg-1',
+          senderId: 'own',
+          text: 'instant ping',
+          createdAt: '10:00 AM',
+          createdAtIso: '2026-12-21T10:00:00.000Z',
+          seenByPeer: false,
+          deliveryStatus: 'sent' as const,
+        },
+      ],
+    },
+    {
+      id: 'dm:mara:own',
+      participantId: 'mara',
+      unreadCount: 0,
+      messages: [],
+    },
+  ];
+
+  const snapshot = mergeConversationsReadSnapshot(
+    existing,
+    [
+      {
+        room: 'dm:alex:own',
+        with: 'alex',
+        lastMessage: {
+          id: 'srv-msg-1',
+          author: 'own',
+          body: 'instant ping',
+          time: '2026-12-21T10:00:02.000Z',
+        },
+      },
+      {
+        room: 'dm:mara:own',
+        with: 'mara',
+        unreadCount: 1,
+        lastMessage: {
+          id: 'srv-img-1',
+          author: 'mara',
+          body: '',
+          image: 'https://example.com/photo.jpg',
+          time: '2026-12-21T10:01:00.000Z',
+        },
+      },
+    ],
+    { currentUsername: 'own', isViewingActiveDm: false }
+  );
+
+  const alex = snapshot.nextThreads.find((t) => t.id === 'dm:alex:own');
+  const mara = snapshot.nextThreads.find((t) => t.id === 'dm:mara:own');
+  assert.equal(alex?.messages.length, 1);
+  assert.equal(mara?.messages.length, 1);
+  assert.equal(mara?.messages[0]?.imageUrl, 'https://example.com/photo.jpg');
+  assert.equal(snapshot.nextThreads[0]?.id, 'dm:mara:own');
+});
+
+test('mergeDmThreadReadState preserves trailing WS messages sent at or after newest polled message', () => {
+  const existing = {
+    id: 'dm:alex:own',
+    participantId: 'alex',
+    unreadCount: 0,
+    messages: [
+      {
+        id: 'm1',
+        senderId: 'alex',
+        text: 'older',
+        createdAt: '10:00 AM',
+        createdAtIso: '2026-12-21T10:00:00.000Z',
+        seenByPeer: false,
+      },
+      {
+        id: 'm-ws-latest',
+        senderId: 'own',
+        text: 'fresh ws send',
+        createdAt: '10:01 AM',
+        createdAtIso: '2026-12-21T10:01:00.500Z',
+        seenByPeer: false,
+        deliveryStatus: 'sent' as const,
+      },
+    ],
+  };
+  const incoming = {
+    id: 'dm:alex:own',
+    participantId: 'alex',
+    unreadCount: 0,
+    messages: [
+      {
+        id: 'm1',
+        senderId: 'alex',
+        text: 'older',
+        createdAt: '10:00 AM',
+        createdAtIso: '2026-12-21T10:00:00.000Z',
+        seenByPeer: false,
+      },
+    ],
+  };
+  const merged = mergeDmThreadReadState(existing, incoming);
+  assert.equal(merged.messages.length, 2);
+  assert.equal(merged.messages[1]?.id, 'm-ws-latest');
+});
+
+test('Scary Elevator DM game round-trips through encode/decode and progression updates', () => {
+  const init = createInitialDmGame('elevator', 'Own', 'Alex');
+  assert.equal(init.kind, 'elevator');
+  assert.equal(init.elevator?.floor, 1);
+  assert.equal(init.elevator?.maxFloors, 10);
+
+  const updated = updateElevatorGameState(
+    init,
+    {
+      ...createInitialElevatorState(),
+      floor: 4,
+      phase: 'playing',
+      score: 450,
+      bestFloor: 4,
+      lastEvent: '@own cleared Floor B3',
+      p1: { hp: 85, maxHp: 100, battery: 70, alive: true, floorsCleared: 3 },
+      p2: { hp: 100, maxHp: 100, battery: 100, alive: true, floorsCleared: 0 },
+    },
+    1
+  );
+  assert.equal(updated.winner, 0);
+  assert.equal(updated.elevator?.floor, 4);
+
+  const encoded = encodeDmGame(updated);
+  const decoded = extractDmGameFromText(encoded);
+  assert.equal(decoded.dmGame?.kind, 'elevator');
+  assert.equal(decoded.dmGame?.elevator?.score, 450);
+  assert.match(getDmGamePreviewText(updated, 'own'), /The Scary Elevator/);
+});
+
+test('tabBadge formats unread title counts and SVG data URL favicons', () => {
+  assert.equal(formatTabUnreadCount(0), '');
+  assert.equal(formatTabUnreadCount(4), '4');
+  assert.equal(formatTabUnreadCount(140), '99+');
+  assert.equal(formatTabTitle(0), BASE_DOCUMENT_TITLE);
+  assert.equal(formatTabTitle(3), `(3) ${BASE_DOCUMENT_TITLE}`);
+  assert.equal(formatTabTitle(120), `(99+) ${BASE_DOCUMENT_TITLE}`);
+
+  const clearFavicon = buildTabFaviconDataUrl(0, '#D9482B');
+  const decodedClear = decodeURIComponent(clearFavicon.replace('data:image/svg+xml,', ''));
+  assert.ok(clearFavicon.startsWith('data:image/svg+xml,'));
+  assert.ok(!decodedClear.includes('#ef4444'));
+
+  const unreadFavicon = buildTabFaviconDataUrl(5, '#D9482B');
+  const decodedUnread = decodeURIComponent(unreadFavicon.replace('data:image/svg+xml,', ''));
+  assert.ok(decodedUnread.includes('#ef4444'));
+  assert.ok(decodedUnread.includes('>5<'));
+});
+
+test('resolveReactionEmoticon, toggleMessageReactionList, and DM reaction mapping handle Studio emoticons and emojis', () => {
+  const byToken = resolveReactionEmoticon(':sharkcat:');
+  assert.equal(byToken.isEmoticon, true);
+  assert.equal(byToken.token, ':sharkcat:');
+  assert.equal(byToken.url, '/assets/aistudio/sharkcat_f2075640.png');
+
+  const byAlias = resolveReactionEmoticon('817x2');
+  assert.equal(byAlias.isEmoticon, true);
+  assert.equal(byAlias.token, ':817x2:');
+  assert.equal(byAlias.url, '/assets/aistudio/817x2_5f0ed9f0.png');
+
+  const byUrl = resolveReactionEmoticon('/assets/aistudio/sharkcat_f2075640.png');
+  assert.equal(byUrl.isEmoticon, true);
+  assert.equal(byUrl.token, ':sharkcat:');
+
+  const byEmoji = resolveReactionEmoticon('🔥');
+  assert.equal(byEmoji.isEmoticon, false);
+  assert.equal(byEmoji.token, '🔥');
+
+  let list = toggleMessageReactionList([], ':sharkcat:');
+  assert.deepEqual(list, [{ emoji: ':sharkcat:', count: 1, reacted: true }]);
+  list = toggleMessageReactionList(list, '🔥');
+  assert.equal(list.length, 2);
+  list = toggleMessageReactionList(list, ':sharkcat:');
+  assert.deepEqual(list, [{ emoji: '🔥', count: 1, reacted: true }]);
+
+  const dm = mapBackendConversationToDmThread(
+    { room: 'dm:alex:own', with: 'alex' },
+    [
+      {
+        id: 'm-react',
+        room: 'dm:alex:own',
+        author: 'alex',
+        body: 'ship it',
+        reactions: { ':sharkcat:': ['own', 'alex'], '🔥': ['alex'] },
+        time: '2026-12-22T12:00:00Z',
+      },
+    ],
+    'own'
+  );
+  assert.deepEqual(dm.messages[0]?.reactions, [
+    { emoji: ':sharkcat:', count: 2, reacted: true },
+    { emoji: '🔥', count: 1, reacted: false },
+  ]);
+});
+
+test('failed DM messages are preserved across polls, can be retried/reconciled, or removed', () => {
+  const initial = [
+    {
+      id: 'dm:alex:own',
+      participantId: 'alex',
+      unreadCount: 0,
+      messages: [
+        {
+          id: 'm1',
+          senderId: 'alex',
+          text: 'hey',
+          createdAt: '10:00 AM',
+          createdAtIso: '2026-12-22T10:00:00Z',
+          seenByPeer: false,
+          deliveryStatus: 'sent' as const,
+        },
+      ],
+    },
+  ];
+
+  const optimistic = appendOptimisticDmMessage(initial, {
+    room: 'dm:alex:own',
+    senderId: 'own',
+    tempId: 'opt-fail-1',
+    nowIso: '2026-12-22T10:01:00Z',
+    message: { text: 'offline test', msgType: 'text' },
+  });
+  const failed = markOptimisticDmMessageFailed(
+    optimistic,
+    'dm:alex:own',
+    'opt-fail-1',
+    'Offline'
+  );
+  assert.equal(failed[0]?.messages[1]?.deliveryStatus, 'failed');
+  assert.equal(failed[0]?.messages[1]?.errorText, 'Offline');
+
+  // Polling incoming thread preserves the failed outgoing message and existing reactions
+  const mergedDuringPoll = mergeDmThreadReadState(failed[0], {
+    id: 'dm:alex:own',
+    participantId: 'alex',
+    unreadCount: 0,
+    messages: [
+      {
+        id: 'm1',
+        senderId: 'alex',
+        text: 'hey',
+        createdAt: '10:00 AM',
+        createdAtIso: '2026-12-22T10:00:00Z',
+        seenByPeer: false,
+        deliveryStatus: 'sent',
+      },
+    ],
+  });
+  assert.equal(mergedDuringPoll.messages.length, 2);
+  assert.equal(mergedDuringPoll.messages[1]?.id, 'opt-fail-1');
+  assert.equal(mergedDuringPoll.messages[1]?.deliveryStatus, 'failed');
+
+  const retrying = retryOptimisticDmMessage(failed, 'dm:alex:own', 'opt-fail-1');
+  assert.equal(retrying[0]?.messages[1]?.deliveryStatus, 'sending');
+  assert.equal(retrying[0]?.messages[1]?.errorText, undefined);
+
+  const confirmed = reconcileIncomingDmMessage(
+    retrying,
+    {
+      id: 'srv-retry-1',
+      room: 'dm:alex:own',
+      author: 'own',
+      body: 'offline test',
+      time: '2026-12-22T10:02:00Z',
+    },
+    { currentUsername: 'own', isActivelyOpen: true, tempId: 'opt-fail-1' }
+  );
+  assert.equal(confirmed[0]?.messages.length, 2);
+  assert.equal(confirmed[0]?.messages[1]?.id, 'srv-retry-1');
+  assert.equal(confirmed[0]?.messages[1]?.deliveryStatus, 'sent');
+
+  const removed = removeDmMessage(failed, 'dm:alex:own', 'opt-fail-1');
+  assert.equal(removed[0]?.messages.length, 1);
+});
+
+test('isDirectMessageBackendNotification filters DM notifications and mapBackendNotification preserves routing targets', () => {
+  assert.equal(isDirectMessageBackendNotification({ type: 'message', actor: 'alex' }), true);
+  assert.equal(isDirectMessageBackendNotification({ type: 'dm', actor: 'alex' }), true);
+  assert.equal(isDirectMessageBackendNotification({ type: 'direct_message', actor: 'alex' }), true);
+  assert.equal(isDirectMessageBackendNotification({ type: 'mention', room: 'dm:alex:own' }), true);
+  assert.equal(isDirectMessageBackendNotification({ type: 'like', postId: 'p1' }), false);
+  assert.equal(isDirectMessageBackendNotification({ type: 'comment', postId: 'p1' }), false);
+  assert.equal(isDirectMessageBackendNotification({ type: 'follow', actor: 'alex' }), false);
+  assert.equal(isDirectMessageBackendNotification({ type: 'mention', room: 'global' }), false);
+
+  const mention = mapBackendNotification({
+    id: 'n-mention',
+    type: 'chat_mention',
+    actor: 'alex',
+    room: 'design-crit',
+    messageId: 'msg-9',
+    body: 'check this layout',
+  });
+  assert.equal(mention.type, 'mention');
+  assert.equal(mention.targetRoom, 'design-crit');
+  assert.equal(mention.targetMessageId, 'msg-9');
+
+  const watch = mapBackendNotification({
+    id: 'n-watch',
+    type: 'watch_party',
+    actor: 'kaelen',
+    partyCode: 'ROOM42',
+    body: 'invited you to Watch Together',
+  });
+  assert.equal(watch.type, 'watch');
+  assert.equal(watch.targetPartyCode, 'ROOM42');
+
+  const badge = mapBackendNotification({ id: 'n-badge', type: 'badge', actor: 'progress' });
+  assert.equal(badge.type, 'badge');
+
+  const streak = mapBackendNotification({ id: 'n-streak', type: 'streak', actor: 'maya' });
+  assert.equal(streak.type, 'streak');
+});
+
+test('DEFAULT_FAVICON_URL uses the two-cats companion logo asset', () => {
+  assert.equal(DEFAULT_FAVICON_URL, '/assets/aistudio/two_0d96fa32.png');
+});
 
 
 

@@ -23,6 +23,7 @@ export interface StudioPreferences {
   cardDensity: CardDensityPreset;
   showPromptBanner: boolean;
   showCardCaptions: boolean;
+  showMoodStatuses: boolean;
 }
 
 export interface MakerProfile {
@@ -38,6 +39,7 @@ export interface MakerProfile {
   bio: string;
   streakDays: number;
   online: boolean;
+  presenceState?: 'online' | 'idle' | 'offline';
   statusText: string;
   currentRoom?: string;
   following: boolean;
@@ -57,6 +59,12 @@ export interface MakerProfile {
   lastActive?: string;
   spotifyAccount?: { connected?: boolean; displayName?: string };
   robloxAccount?: { connected?: boolean; robloxUsername?: string };
+  robloxActivity?: {
+    state: 'in_game' | 'in_studio' | 'online' | 'offline';
+    gameName?: string | null;
+    gameUrl?: string;
+    inlineLabel?: string | null;
+  } | null;
   listeningActivity?: {
     trackName: string;
     artistNames?: string;
@@ -64,6 +72,22 @@ export interface MakerProfile {
     trackUrl?: string;
     isPlaying: boolean;
   } | null;
+  watchActivity?: {
+    partyCode: string;
+    partyTitle: string;
+    mediaTitle?: string;
+    sourceType?: 'youtube' | 'video' | 'ambient';
+    thumbnailUrl?: string;
+    isPlaying?: boolean;
+  } | null;
+  customMood?: CustomMoodStatus | null;
+}
+
+export interface CustomMoodStatus {
+  text: string;
+  stickerUrl?: string;
+  updatedAt: number;
+  expiresAt?: number | null;
 }
 
 export interface PinComment {
@@ -73,6 +97,7 @@ export interface PinComment {
   authorHandle: string;
   text: string;
   stickerUrl?: string;
+  imageUrl?: string;
   createdAt: string;
 }
 
@@ -166,6 +191,67 @@ export interface SpotifySearchTrack {
   durationMs?: number;
 }
 
+export interface WatchInviteData {
+  partyCode: string;
+  partyTitle: string;
+  category?: string;
+  mediaTitle?: string;
+  sourceType?: WatchMediaSourceType;
+  thumbnailUrl?: string;
+  hostHandle?: string;
+  viewerCount?: number;
+}
+
+export type DmTurnGameKind = 'tictactoe' | 'connect4' | 'rps' | 'elevator';
+
+export type RpsChoice = 'rock' | 'paper' | 'scissors';
+
+export interface ElevatorPlayerStatus {
+  hp: number;
+  maxHp: number;
+  battery: number;
+  alive: boolean;
+  floorsCleared: number;
+}
+
+export interface ElevatorGameState {
+  floor: number;
+  maxFloors: number;
+  phase: 'lobby' | 'playing' | 'escaped' | 'failed';
+  score: number;
+  bestFloor: number;
+  lastEvent: string;
+  p1: ElevatorPlayerStatus;
+  p2: ElevatorPlayerStatus;
+}
+
+export interface DmTurnGameState {
+  gameId: string;
+  kind: DmTurnGameKind;
+  player1: string; // handle (lowercase or exact) — X / Red / P1
+  player2: string; // handle — O / Amber / P2
+  // tictactoe (length 9) or connect4 (length 42: 6 rows x 7 cols, row 0 is top)
+  board: (0 | 1 | 2)[];
+  nextTurn: 1 | 2;
+  winner: 0 | 1 | 2 | 'draw'; // 0 = in progress
+  winningCells?: number[];
+  moveCount: number;
+  // Rock Paper Scissors simultaneous round state
+  rpsRound?: number;
+  rpsScore1?: number;
+  rpsScore2?: number;
+  rpsChoice1?: RpsChoice | null;
+  rpsChoice2?: RpsChoice | null;
+  rpsLastReveal?: {
+    round: number;
+    choice1: RpsChoice;
+    choice2: RpsChoice;
+    winner: 1 | 2 | 'draw';
+  } | null;
+  // Scary Elevator co-op survival horror state
+  elevator?: ElevatorGameState;
+}
+
 export interface ChatSendPayload {
   text: string;
   codeSnippet?: string;
@@ -174,6 +260,9 @@ export interface ChatSendPayload {
   replyTo?: ChatReplyRef | null;
   songData?: ChatSongData;
   gameData?: ChatGameData;
+  watchInvite?: WatchInviteData;
+  dmGame?: DmTurnGameState;
+  senderIdOverride?: string;
 }
 
 export interface ChannelMessage {
@@ -187,8 +276,12 @@ export interface ChannelMessage {
   replyTo?: ChatReplyRef | null;
   songData?: ChatSongData;
   gameData?: ChatGameData;
+  watchInvite?: WatchInviteData;
+  dmGame?: DmTurnGameState;
   codeSnippet?: string;
   createdAt: string;
+  deliveryStatus?: 'sending' | 'sent' | 'failed';
+  errorText?: string;
   reactions: { emoji: string; count: number; reacted: boolean }[];
 }
 
@@ -209,9 +302,15 @@ export interface DirectMessage {
   replyTo?: ChatReplyRef | null;
   songData?: ChatSongData;
   gameData?: ChatGameData;
+  watchInvite?: WatchInviteData;
+  dmGame?: DmTurnGameState;
   seenByPeer?: boolean;
   seenAt?: string;
+  deliveryStatus?: 'sending' | 'sent' | 'failed';
+  errorText?: string;
+  reactions?: { emoji: string; count: number; reacted: boolean }[];
   createdAt: string;
+  createdAtIso?: string;
 }
 
 export interface DirectThread {
@@ -222,6 +321,9 @@ export interface DirectThread {
   messages: DirectMessage[];
 }
 
+export type WatchMediaSourceType = 'youtube' | 'video' | 'ambient';
+export type WatchAmbientMode = 'terrain' | 'oscilloscope' | 'typography' | 'lattice';
+
 export interface WatchSessionItem {
   id: string;
   title: string;
@@ -229,26 +331,155 @@ export interface WatchSessionItem {
   hostHandle: string;
   category: string;
   durationSec: number;
-  visualMode: 'terrain' | 'oscilloscope' | 'typography' | 'lattice';
+  visualMode: WatchAmbientMode;
   accentHex: string;
   thumbnailUrl?: string;
+}
+
+export interface WatchQueueItem {
+  id: string;
+  title: string;
+  sourceType: WatchMediaSourceType;
+  sourceUrl?: string;
+  youtubeId?: string;
+  visualMode?: WatchAmbientMode;
+  accentHex?: string;
+  thumbnailUrl?: string;
+  durationSec: number;
+  addedByHandle: string;
+  addedByName: string;
+  addedAt: number;
+}
+
+export interface WatchPlaybackState {
+  currentItemId: string | null;
+  isPlaying: boolean;
+  elapsedSec: number;
+  updatedAt: number;
+  updatedByHandle: string;
+}
+
+export interface WatchParticipant {
+  id: string;
+  name: string;
+  handle: string;
+  lastSeenAt: number;
+}
+
+export interface WatchParty {
+  code: string;
+  title: string;
+  category: string;
+  hostId: string;
+  hostName: string;
+  hostHandle: string;
+  createdAt: number;
+  ended?: boolean;
+  isDefault?: boolean;
+  queue: WatchQueueItem[];
+  playback: WatchPlaybackState;
 }
 
 export interface WatchChatMessage {
   id: string;
   authorId: string;
   authorName: string;
+  authorHandle?: string;
   text: string;
   stickerUrl?: string;
+  isSystem?: boolean;
+  timestampTagSec?: number;
   createdAt: string;
 }
 
+export type WatchProtocolEvent =
+  | {
+      type: 'party_upsert';
+      eventId: string;
+      roomCode: string;
+      party: WatchParty;
+      ts: number;
+    }
+  | {
+      type: 'party_end';
+      eventId: string;
+      roomCode: string;
+      byHandle: string;
+      ts: number;
+    }
+  | {
+      type: 'playback';
+      eventId: string;
+      roomCode: string;
+      playback: WatchPlaybackState;
+      ts: number;
+    }
+  | {
+      type: 'queue_add';
+      eventId: string;
+      roomCode: string;
+      item: WatchQueueItem;
+      playNow?: boolean;
+      ts: number;
+    }
+  | {
+      type: 'queue_remove';
+      eventId: string;
+      roomCode: string;
+      itemId: string;
+      byHandle: string;
+      ts: number;
+    }
+  | {
+      type: 'queue_move';
+      eventId: string;
+      roomCode: string;
+      itemId: string;
+      direction: 'up' | 'down';
+      ts: number;
+    }
+  | {
+      type: 'react';
+      eventId: string;
+      roomCode: string;
+      byHandle: string;
+      emoji?: string;
+      stickerUrl?: string;
+      ts: number;
+    }
+  | {
+      type: 'presence';
+      eventId: string;
+      roomCode: string;
+      participant: WatchParticipant;
+      leaving?: boolean;
+      ts: number;
+    }
+  | {
+      type: 'chat';
+      eventId: string;
+      roomCode: string;
+      message: WatchChatMessage;
+      ts: number;
+    };
+
 export interface NotificationItem {
   id: string;
-  type: 'like' | 'comment' | 'save' | 'follow' | 'watch';
+  type:
+    | 'like'
+    | 'comment'
+    | 'save'
+    | 'follow'
+    | 'watch'
+    | 'mention'
+    | 'badge'
+    | 'streak';
   actorId: string;
   message: string;
   targetPinId?: string;
+  targetRoom?: string;
+  targetMessageId?: string;
+  targetPartyCode?: string;
   createdAt: string;
   read: boolean;
 }

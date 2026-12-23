@@ -1,5 +1,16 @@
-import { useState } from 'react';
-import { Bookmark, CheckCheck, Heart, MessageCircle, Play, UserPlus } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import {
+  AtSign,
+  Award,
+  Bookmark,
+  CheckCheck,
+  ChevronRight,
+  Flame,
+  Heart,
+  MessageCircle,
+  Play,
+  UserPlus,
+} from 'lucide-react';
 import type { MakerProfile, NotificationItem } from '../types/studio';
 import { MakerAvatar } from './MakerAvatar';
 
@@ -18,6 +29,15 @@ export function NotificationsView({
 }: NotificationsViewProps) {
   const [filter, setFilter] = useState<'all' | 'unread'>('all');
 
+  const makersByLowerKey = useMemo(() => {
+    const map = new Map<string, MakerProfile>();
+    Object.values(makersById).forEach((m) => {
+      map.set(m.id.toLowerCase(), m);
+      map.set(m.handle.toLowerCase(), m);
+    });
+    return map;
+  }, [makersById]);
+
   const visible =
     filter === 'unread'
       ? notifications.filter((n) => !n.read)
@@ -35,6 +55,12 @@ export function NotificationsView({
         return <Play size={14} />;
       case 'follow':
         return <UserPlus size={14} />;
+      case 'mention':
+        return <AtSign size={14} />;
+      case 'badge':
+        return <Award size={14} className="text-amber-500" />;
+      case 'streak':
+        return <Flame size={14} className="text-orange-500" />;
     }
   };
 
@@ -116,13 +142,15 @@ export function NotificationsView({
           </div>
         ) : (
           visible.map((item) => {
-            const actor = makersById[item.actorId];
+            const actor =
+              makersById[item.actorId] ||
+              makersByLowerKey.get(item.actorId.toLowerCase());
             return (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => onOpenNotification(item)}
-                className="w-full p-4 text-left flex items-center justify-between gap-4 studio-smooth cursor-pointer hover:opacity-90"
+                className="group w-full p-4 text-left flex items-center justify-between gap-4 studio-smooth cursor-pointer hover:opacity-90"
                 style={{
                   borderColor: 'var(--studio-border)',
                   backgroundColor: item.read
@@ -134,7 +162,9 @@ export function NotificationsView({
                   <MakerAvatar maker={actor} size="lg" />
                   <div className="min-w-0">
                     <p className="text-sm leading-snug">
-                      <span className="font-semibold">{actor?.name ?? 'Someone'}</span>{' '}
+                      <span className="font-semibold">
+                        {actor?.name ?? item.actorId ?? 'Someone'}
+                      </span>{' '}
                       <span style={{ color: 'var(--studio-ink-muted)' }}>
                         {item.message}
                       </span>
@@ -154,6 +184,12 @@ export function NotificationsView({
                     </div>
                   </div>
                 </div>
+
+                <ChevronRight
+                  size={15}
+                  className="shrink-0 opacity-0 group-hover:opacity-60 transition-opacity"
+                  style={{ color: 'var(--studio-ink-muted)' }}
+                />
               </button>
             );
           })

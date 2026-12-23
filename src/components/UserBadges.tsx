@@ -9,6 +9,7 @@ import {
   Star,
 } from 'lucide-react';
 import { parseSpotifyEmbed, tokenToStickerUrl } from '../utils/backendAdapter';
+import { EmoticonHoverBubble } from './EmoticonHoverBubble';
 
 export interface BadgeDefinition {
   id: string;
@@ -125,7 +126,29 @@ export const BADGE_DEFINITIONS: Record<string, BadgeDefinition> = {
     iconColor: '#8B5CF6',
     canDisplayOnName: true,
   },
+  beta_access: {
+    id: 'beta_access',
+    label: 'Beta Access',
+    description: 'Awarded for early access to beta features of website!',
+    imageUrl: '/assets/aistudio/image_85d40962.png',
+    canDisplayOnName: false,
+  },
 };
+
+export function resolveUserBadges(user?: {
+  badges?: string[];
+  adminRole?: string;
+}): string[] {
+  const list = Array.isArray(user?.badges) ? [...user.badges] : [];
+  const hasBeta =
+    list.includes('beta_access') ||
+    list.includes('tester') ||
+    user?.adminRole === 'owner';
+  if (hasBeta && !list.includes('beta_access')) {
+    list.push('beta_access');
+  }
+  return list;
+}
 
 export function renderBadgeVisual(badgeId: string, sizePx = 18): ReactNode {
   const def = BADGE_DEFINITIONS[badgeId];
@@ -176,7 +199,13 @@ export function DisplayBadgeIcon({
   badgeId?: string | null;
   size?: number;
 }) {
-  if (!badgeId || !BADGE_DEFINITIONS[badgeId]) return null;
+  if (
+    !badgeId ||
+    !BADGE_DEFINITIONS[badgeId] ||
+    BADGE_DEFINITIONS[badgeId].canDisplayOnName === false
+  ) {
+    return null;
+  }
   const def = BADGE_DEFINITIONS[badgeId];
 
   return (
@@ -286,7 +315,7 @@ export function BadgeInventory({
               >
                 {def.description}
               </p>
-              {interactive && !canDisplay && (
+              {!canDisplay && (
                 <p className="text-[10px] mt-1.5 text-amber-500">
                   This badge can&apos;t be displayed beside your name.
                 </p>
@@ -320,11 +349,13 @@ export function RichBioText({ text }: { text: string }) {
       const url = tokenToStickerUrl(token.slice(1, -1));
       if (url) {
         nodes.push(
-          <img
+          <EmoticonHoverBubble
             key={`bio-stk-${keyIdx++}`}
             src={url}
+            token={token}
             alt={token}
-            className="inline-block w-5 h-5 object-contain align-text-bottom mx-0.5"
+            className="w-5 h-5 object-contain block"
+            wrapperClassName="inline-flex items-center align-text-bottom mx-0.5"
           />
         );
       } else {

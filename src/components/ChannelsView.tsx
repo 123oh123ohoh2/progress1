@@ -10,27 +10,32 @@ import {
   type KeyboardEvent,
 } from 'react';
 import {
+  AlertCircle,
   Gamepad2,
   Hash,
   ImagePlus,
   Loader2,
   Music,
   Reply,
+  RotateCcw,
   Send,
   SmilePlus,
+  Tv,
   X,
 } from 'lucide-react';
 import { uploadImageDataUrl } from '../services/progressApi';
+import { useChatAutoScroll } from '../hooks/useChatAutoScroll';
 import { formatClockTime, getActiveMentionQuery } from '../utils/backendAdapter';
 import type {
   ChannelMessage,
   ChatChannel,
-  ChatGameData,
   ChatReplyRef,
   ChatSendPayload,
   ChatSongData,
   MakerProfile,
   SoloGameId,
+  WatchInviteData,
+  WatchParty,
 } from '../types/studio';
 import { ChatGamePickerPopover, SoloGameModal } from './ChatGamesModal';
 import {
@@ -42,11 +47,17 @@ import {
   ChatRichMessageText,
   ChatSongCard,
   ChatTypingBar,
+  ChatWatchInviteCard,
   MentionAutocompletePopover,
   SpotifySongSearchPopover,
+  WatchPartyInvitePopover,
   resizeChatImageToDataUrl,
 } from './ChatMessageMedia';
 import { MakerAvatar } from './MakerAvatar';
+import {
+  MessageReactionPickerButton,
+  MessageReactionsRow,
+} from './MessageReactionsBar';
 import { StickerPicker } from './StickerPicker';
 
 interface ChannelsViewProps {
@@ -56,11 +67,17 @@ interface ChannelsViewProps {
   currentUserId?: string;
   isLiveSession?: boolean;
   typingUsers?: string[];
+  watchParties?: WatchParty[];
+  watchParticipantsByRoom?: Record<string, { handle: string }[]>;
   onSelectChannel: (channelId: string) => void;
   onSendMessage: (channelId: string, payload: ChatSendPayload) => void;
+  onRetryMessage?: (channelId: string, messageId: string) => void;
+  onRemoveFailedMessage?: (channelId: string, messageId: string) => void;
   onTyping?: (channelId: string, isTyping?: boolean) => void;
   onToggleReaction: (messageId: string, emoji: string) => void;
   onOpenMaker: (makerId: string) => void;
+  onJoinWatchParty?: (partyCode: string) => void;
+  onOpenWatchTogether?: () => void;
   onToast?: (msg: string) => void;
 }
 
@@ -71,11 +88,17 @@ export function ChannelsView({
   currentUserId,
   isLiveSession = false,
   typingUsers = [],
+  watchParties = [],
+  watchParticipantsByRoom = {},
   onSelectChannel,
   onSendMessage,
+  onRetryMessage,
+  onRemoveFailedMessage,
   onTyping,
   onToggleReaction,
   onOpenMaker,
+  onJoinWatchParty,
+  onOpenWatchTogether,
   onToast,
 }: ChannelsViewProps) {
   const [activeChannelId, setActiveChannelId] = useState(channels[0]?.id ?? 'global');
@@ -91,6 +114,7 @@ export function ChannelsView({
   const [songSearchOpen, setSongSearchOpen] = useState(false);
   const [songInitialQuery, setSongInitialQuery] = useState('');
   const [gamePickerOpen, setGamePickerOpen] = useState(false);
+  const [watchInviteOpen, setWatchInviteOpen] = useState(false);
   const [activeSoloGame, setActiveSoloGame] = useState<SoloGameId | null>(null);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
@@ -99,7 +123,6 @@ export function ChannelsView({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const textInputRef = useRef<HTMLInputElement | null>(null);
-  const messageLogRef = useRef<HTMLDivElement | null>(null);
 
   const activeMention = useMemo(() => getActiveMentionQuery(draft), [draft]);
   const mentionCandidates = useMemo(() => {
@@ -126,20 +149,34 @@ export function ChannelsView({
       unreadCount: 0,
     };
   const channelMessages = messages.filter((m) => m.channelId === activeChannel.id);
+  const lastChannelMsg = channelMessages[channelMessages.length - 1];
+  const lastChannelMsgAuthorHandle = lastChannelMsg
+    ? makersById[lastChannelMsg.authorId]?.handle ?? lastChannelMsg.authorId
+    : '';
+  const lastChannelMsgIsOutgoing = Boolean(
+    currentUserId &&
+      lastChannelMsg &&
+      (lastChannelMsg.authorId === currentUserId ||
+        lastChannelMsgAuthorHandle.toLowerCase() === currentUserId.toLowerCase())
+  );
+  const channelScrollContentKey = [
+    channelMessages.length,
+    lastChannelMsg?.id ?? '',
+    lastChannelMsg?.deliveryStatus ?? '',
+    lastChannelMsg?.reactions?.length ?? 0,
+    typingUsers.length,
+  ].join('|');
 
-  const prevChannelIdRef = useRef(activeChannel.id);
-
-  useEffect(() => {
-    const el = messageLogRef.current;
-    if (!el) return;
-    const switched = prevChannelIdRef.current !== activeChannel.id;
-    prevChannelIdRef.current = activeChannel.id;
-    if (switched) {
-      el.scrollTop = el.scrollHeight;
-    } else {
-      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
-    }
-  }, [activeChannel.id, channelMessages.length, typingUsers.length]);
+  const {
+    scrollRef: messageLogRef,
+    contentRef: messageContentRef,
+    handleScroll: handleMessageScroll,
+    forceScrollToBottom,
+  } = useChatAutoScroll({
+    scopeKey: activeChannel.id,
+    contentKey: channelScrollContentKey,
+    lastMessageIsOutgoing: lastChannelMsgIsOutgoing,
+  });
 
   const handleSelect = (id: string) => {
     if (id !== activeChannel.id && draft.trim().length > 0) {
@@ -154,6 +191,7 @@ export function ChannelsView({
     setPickerOpen(false);
     setSongSearchOpen(false);
     setGamePickerOpen(false);
+    setWatchInviteOpen(false);
   };
 
   const processImageFile = async (file: File) => {
@@ -217,12 +255,20 @@ export function ChannelsView({
         setSongSearchOpen(true);
         setPickerOpen(false);
         setGamePickerOpen(false);
+        setWatchInviteOpen(false);
       }
     } else if (val === '/game') {
       setDraft('');
       setGamePickerOpen(true);
       setPickerOpen(false);
       setSongSearchOpen(false);
+      setWatchInviteOpen(false);
+    } else if (val === '/watch') {
+      setDraft('');
+      setWatchInviteOpen(true);
+      setPickerOpen(false);
+      setSongSearchOpen(false);
+      setGamePickerOpen(false);
     }
   };
 
@@ -272,6 +318,7 @@ export function ChannelsView({
     setReplyTo(null);
     setShowCodeInput(false);
     closeAllPopovers();
+    forceScrollToBottom();
   };
 
   const handleSendSong = (songData: ChatSongData) => {
@@ -283,15 +330,28 @@ export function ChannelsView({
     if (draft.startsWith('/song')) setDraft('');
     setReplyTo(null);
     setSongSearchOpen(false);
+    forceScrollToBottom();
   };
 
-  const handleSendGame = (gameData: ChatGameData) => {
+  const handleSendWatchInvite = (watchInvite: WatchInviteData) => {
     onSendMessage(activeChannel.id, {
-      text: `🎮 ${gameData.prompt}`,
-      gameData,
+      text: '',
+      watchInvite,
+      replyTo,
     });
-    setGamePickerOpen(false);
+    if (draft.startsWith('/watch')) setDraft('');
+    setReplyTo(null);
+    setWatchInviteOpen(false);
+    forceScrollToBottom();
   };
+
+  const viewerCountsByRoom = useMemo(() => {
+    const out: Record<string, number> = {};
+    for (const [room, list] of Object.entries(watchParticipantsByRoom)) {
+      out[room] = list.length;
+    }
+    return out;
+  }, [watchParticipantsByRoom]);
 
   const jumpToMessage = (messageId: string) => {
     const target = messageLogRef.current?.querySelector(
@@ -307,7 +367,7 @@ export function ChannelsView({
 
   return (
     <div
-      className="rounded-2xl border overflow-hidden grid grid-cols-1 md:grid-cols-12 md:grid-rows-[minmax(0,1fr)] min-h-[560px] md:h-[calc(100vh-7rem)]"
+      className="rounded-2xl border overflow-hidden grid grid-cols-1 grid-rows-[auto_minmax(0,1fr)] h-[calc(100dvh-5.5rem)] sm:h-[calc(100dvh-6.5rem)] md:grid-cols-12 md:grid-rows-[minmax(0,1fr)] md:h-[calc(100dvh-7rem)] w-full max-w-full min-w-0"
       style={{
         backgroundColor: 'var(--studio-surface)',
         borderColor: 'var(--studio-border)',
@@ -315,7 +375,7 @@ export function ChannelsView({
     >
       {/* Channel List Column */}
       <aside
-        className="md:col-span-4 lg:col-span-3 border-b md:border-b-0 md:border-r p-3 space-y-1 min-w-0 min-h-0 max-h-48 md:max-h-none overflow-y-auto studio-scrollbar"
+        className="md:col-span-4 lg:col-span-3 border-b md:border-b-0 md:border-r p-3 space-y-1 min-w-0 min-h-0 max-h-[24dvh] md:max-h-none overflow-y-auto overflow-x-hidden overscroll-x-none studio-scrollbar"
         style={{
           borderColor: 'var(--studio-border)',
           backgroundColor: 'var(--studio-surface-muted)',
@@ -363,7 +423,7 @@ export function ChannelsView({
 
       {/* Active Channel Stream */}
       <div
-        className="md:col-span-8 lg:col-span-9 flex flex-col min-w-0 min-h-0 h-full relative"
+        className="md:col-span-8 lg:col-span-9 flex flex-col min-w-0 max-w-full min-h-0 h-full overflow-hidden relative"
         onDragOver={(e) => {
           e.preventDefault();
           setDragOver(true);
@@ -412,8 +472,10 @@ export function ChannelsView({
         {/* Messages */}
         <div
           ref={messageLogRef}
-          className="flex-1 min-h-[260px] md:min-h-0 overflow-y-auto studio-scrollbar p-4 sm:p-5 flex flex-col"
+          onScroll={handleMessageScroll}
+          className="flex-1 min-h-0 min-w-0 overflow-y-auto overflow-x-hidden overscroll-x-none studio-scrollbar p-4 sm:p-5 flex flex-col"
         >
+          <div ref={messageContentRef} className="flex flex-col min-w-0 w-full">
           {channelMessages.map((msg, idx) => {
             const author = makersById[msg.authorId];
             const authorHandle = author?.handle ?? msg.authorId;
@@ -503,7 +565,25 @@ export function ChannelsView({
                       isMe ? 'items-end' : 'items-start'
                     }`}
                   >
-                    {msg.songData ? (
+                    {msg.watchInvite ? (
+                      <div>
+                        {msg.replyTo && (
+                          <div className="mb-1">
+                            <ChatReplyQuote
+                              replyTo={msg.replyTo}
+                              onJump={jumpToMessage}
+                              onOpenAuthor={onOpenMaker}
+                            />
+                          </div>
+                        )}
+                        <ChatWatchInviteCard
+                          invite={msg.watchInvite}
+                          liveParties={watchParties}
+                          viewerCountsByRoom={viewerCountsByRoom}
+                          onJoinWatchParty={onJoinWatchParty}
+                        />
+                      </div>
+                    ) : msg.songData ? (
                       <div>
                         {msg.replyTo && (
                           <div className="mb-1">
@@ -544,7 +624,9 @@ export function ChannelsView({
                       (msg.text || msg.replyTo) && (
                         <div
                           title={displayTime}
-                          className={`px-3.5 py-2 text-sm leading-relaxed ${bubbleRoundClass}`}
+                          className={`px-3.5 py-2 text-sm leading-relaxed max-w-full min-w-0 break-words [overflow-wrap:anywhere] ${bubbleRoundClass} ${
+                            msg.deliveryStatus === 'failed' ? 'opacity-80 ring-1 ring-red-500/50' : ''
+                          }`}
                           style={{
                             backgroundColor: isMe
                               ? 'var(--studio-accent)'
@@ -592,13 +674,13 @@ export function ChannelsView({
 
                     {msg.codeSnippet && (
                       <pre
-                        className="p-3 rounded-2xl border text-xs font-mono-tabular overflow-x-auto w-full max-w-[460px]"
+                        className="p-3 rounded-2xl border text-xs font-mono-tabular whitespace-pre-wrap break-all overflow-hidden w-full max-w-full sm:max-w-[460px]"
                         style={{
                           backgroundColor: 'var(--studio-surface-muted)',
                           borderColor: 'var(--studio-border)',
                         }}
                       >
-                        <code>{msg.codeSnippet}</code>
+                        <code className="break-all">{msg.codeSnippet}</code>
                       </pre>
                     )}
                   </div>
@@ -612,18 +694,12 @@ export function ChannelsView({
                         {displayTime}
                       </span>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => onToggleReaction(msg.id, '🔥')}
-                      aria-label="Add fire reaction"
-                      className="opacity-0 group-hover:opacity-75 focus:opacity-100 p-1.5 rounded-full text-[11px] cursor-pointer studio-smooth shrink-0"
-                      style={{
-                        color: 'var(--studio-ink-muted)',
-                        backgroundColor: 'var(--studio-surface-muted)',
-                      }}
-                    >
-                      +🔥
-                    </button>
+                    {msg.deliveryStatus !== 'sending' && msg.deliveryStatus !== 'failed' && (
+                      <MessageReactionPickerButton
+                        onSelectReaction={(emoji) => onToggleReaction(msg.id, emoji)}
+                        className="opacity-70 md:opacity-0 md:group-hover:opacity-100 focus:opacity-100"
+                      />
+                    )}
                     <button
                       type="button"
                       onClick={() => {
@@ -632,6 +708,7 @@ export function ChannelsView({
                           author: authorHandle,
                           body:
                             msg.text ||
+                            msg.watchInvite?.partyTitle ||
                             msg.songData?.name ||
                             (msg.imageUrl ? 'Image attachment' : ''),
                         });
@@ -649,37 +726,51 @@ export function ChannelsView({
                   </div>
                 </div>
 
-                {/* Reactions */}
-                {msg.reactions.length > 0 && (
+                {msg.deliveryStatus === 'failed' && (
                   <div
-                    className={`mt-1 flex flex-wrap items-center gap-1 ${
+                    className={`mt-1 flex items-center gap-2 text-[11px] font-medium ${
                       isMe ? 'pr-1 justify-end' : 'pl-9'
                     }`}
                   >
-                    {msg.reactions.map((r) => (
+                    <span className="inline-flex items-center gap-1 text-red-500">
+                      <AlertCircle size={12} />
+                      <span>{msg.errorText || 'Not sent'}</span>
+                    </span>
+                    {onRetryMessage && (
                       <button
-                        key={r.emoji}
                         type="button"
-                        onClick={() => onToggleReaction(msg.id, r.emoji)}
-                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[11px] font-mono-tabular studio-smooth cursor-pointer"
-                        style={{
-                          borderColor: r.reacted
-                            ? 'var(--studio-accent)'
-                            : 'var(--studio-border)',
-                          backgroundColor: r.reacted
-                            ? 'var(--studio-surface-muted)'
-                            : 'var(--studio-surface)',
-                        }}
+                        onClick={() => onRetryMessage(activeChannel.id, msg.id)}
+                        className="inline-flex items-center gap-1 underline underline-offset-2 hover:opacity-80 cursor-pointer"
+                        style={{ color: 'var(--studio-ink)' }}
                       >
-                        <span>{r.emoji}</span>
-                        <span>{r.count}</span>
+                        <RotateCcw size={11} />
+                        <span>Retry</span>
                       </button>
-                    ))}
+                    )}
+                    {onRemoveFailedMessage && (
+                      <button
+                        type="button"
+                        onClick={() => onRemoveFailedMessage(activeChannel.id, msg.id)}
+                        className="hover:opacity-80 cursor-pointer"
+                        style={{ color: 'var(--studio-ink-muted)' }}
+                      >
+                        Delete
+                      </button>
+                    )}
                   </div>
                 )}
+
+                {/* Reactions */}
+                <MessageReactionsRow
+                  reactions={msg.reactions}
+                  onToggleReaction={(emoji) => onToggleReaction(msg.id, emoji)}
+                  alignRight={isMe}
+                  className={isMe ? 'pr-1' : 'pl-9'}
+                />
               </div>
             );
           })}
+          </div>
         </div>
 
         <div className="shrink-0">
@@ -731,13 +822,29 @@ export function ChannelsView({
               <ChatGamePickerPopover
                 open={gamePickerOpen}
                 onClose={() => setGamePickerOpen(false)}
-                onSendChatGame={handleSendGame}
                 onOpenSoloGame={(id) => setActiveSoloGame(id)}
               />
             </div>
           )}
 
-          {mentionCandidates.length > 0 && !pickerOpen && !songSearchOpen && !gamePickerOpen && (
+          {watchInviteOpen && (
+            <div className="absolute bottom-full left-4 right-4 sm:right-auto mb-2 z-20">
+              <WatchPartyInvitePopover
+                open={watchInviteOpen}
+                parties={watchParties}
+                participantsByRoom={watchParticipantsByRoom}
+                onClose={() => setWatchInviteOpen(false)}
+                onSelectParty={handleSendWatchInvite}
+                onOpenWatchTogether={onOpenWatchTogether}
+              />
+            </div>
+          )}
+
+          {mentionCandidates.length > 0 &&
+            !pickerOpen &&
+            !songSearchOpen &&
+            !gamePickerOpen &&
+            !watchInviteOpen && (
             <div className="absolute bottom-full left-4 right-4 sm:right-auto mb-2 z-20">
               <MentionAutocompletePopover
                 candidates={mentionCandidates}
@@ -835,7 +942,7 @@ export function ChannelsView({
                 onChange={(e) => handleDraftChange(e.target.value)}
                 onKeyDown={handleComposerKeyDown}
                 onPaste={handlePaste}
-                placeholder={`Message #${activeChannel.slug} (/song, /game, @mention)...`}
+                placeholder={`Message #${activeChannel.slug} (/song, /watch, /game, @mention)...`}
                 aria-label={`Message #${activeChannel.slug}`}
                 className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl border text-sm bg-transparent focus:outline-none"
                 style={{ borderColor: 'var(--studio-border)' }}
@@ -855,8 +962,8 @@ export function ChannelsView({
               </button>
             </div>
 
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
@@ -911,6 +1018,7 @@ export function ChannelsView({
                     setPickerOpen((v) => !v);
                     setSongSearchOpen(false);
                     setGamePickerOpen(false);
+                    setWatchInviteOpen(false);
                   }}
                   aria-label="Open channel sticker picker"
                   title="Cat stickers"
@@ -921,6 +1029,24 @@ export function ChannelsView({
                   }}
                 >
                   <SmilePlus size={15} />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setWatchInviteOpen((v) => !v);
+                    setPickerOpen(false);
+                    setSongSearchOpen(false);
+                    setGamePickerOpen(false);
+                  }}
+                  aria-label="Share Watch Party invite"
+                  title="Share Watch Party invite (/watch)"
+                  className="p-2 rounded-xl border studio-smooth cursor-pointer shrink-0"
+                  style={{
+                    borderColor: 'var(--studio-border)',
+                    backgroundColor: watchInviteOpen ? 'var(--studio-surface-muted)' : 'transparent',
+                  }}
+                >
+                  <Tv size={15} />
                 </button>
                 <button
                   type="button"
@@ -941,7 +1067,7 @@ export function ChannelsView({
                 className="hidden sm:inline text-[11px] font-mono-tabular"
                 style={{ color: 'var(--studio-ink-muted)' }}
               >
-                /song · /game · paste image
+                /song · /watch · /game · paste image
               </span>
             </div>
           </div>

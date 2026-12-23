@@ -292,7 +292,13 @@ export async function fetchLiveWorkspace(currentUsername: string) {
   ] = await Promise.all([
     apiRequest<BackendPost[]>('/api/posts'),
     apiRequest<BackendUser[]>('/api/users'),
-    apiRequest<{ statuses?: Record<string, string> }>('/api/online-users'),
+    apiRequest<{
+      statuses?: Record<string, string>;
+      lastActive?: Record<string, string | number>;
+      last_active?: Record<string, string | number>;
+      lastSeen?: Record<string, string | number>;
+      last_seen?: Record<string, string | number>;
+    }>('/api/online-users'),
     apiRequest<BackendChatRoom[]>('/api/chat/rooms'),
     apiRequest<BackendConversation[]>('/api/chat/conversations'),
     apiRequest<BackendNotification[]>(
@@ -302,16 +308,56 @@ export async function fetchLiveWorkspace(currentUsername: string) {
     apiRequest<{ prompt?: string; expiresAt?: string }>('/api/daily-prompt'),
   ]);
 
+  const onlineData = onlineRes.ok ? onlineRes.data : null;
+  const lastActiveMap: Record<string, string | number> = {
+    ...(onlineData?.last_seen ?? {}),
+    ...(onlineData?.lastSeen ?? {}),
+    ...(onlineData?.last_active ?? {}),
+    ...(onlineData?.lastActive ?? {}),
+  };
+
   return {
     posts: postsRes.ok && Array.isArray(postsRes.data) ? postsRes.data : null,
     users: usersRes.ok && Array.isArray(usersRes.data) ? usersRes.data : null,
-    statuses: onlineRes.ok && onlineRes.data?.statuses ? onlineRes.data.statuses : {},
+    statuses: onlineData?.statuses ? onlineData.statuses : {},
+    lastActiveMap,
     rooms: roomsRes.ok && Array.isArray(roomsRes.data) ? roomsRes.data : null,
     conversations: convsRes.ok && Array.isArray(convsRes.data) ? convsRes.data : [],
     notifications:
       notifsRes.ok && Array.isArray(notifsRes.data) ? notifsRes.data : [],
     bookmarks:
       bookmarksRes.ok && Array.isArray(bookmarksRes.data) ? bookmarksRes.data : [],
+    dailyPrompt: promptRes.ok && promptRes.data?.prompt ? promptRes.data.prompt : null,
+  };
+}
+
+export async function fetchPublicWorkspace() {
+  const [postsRes, usersRes, onlineRes, promptRes] = await Promise.all([
+    apiRequest<BackendPost[]>('/api/posts'),
+    apiRequest<BackendUser[]>('/api/users'),
+    apiRequest<{
+      statuses?: Record<string, string>;
+      lastActive?: Record<string, string | number>;
+      last_active?: Record<string, string | number>;
+      lastSeen?: Record<string, string | number>;
+      last_seen?: Record<string, string | number>;
+    }>('/api/online-users'),
+    apiRequest<{ prompt?: string; expiresAt?: string }>('/api/daily-prompt'),
+  ]);
+
+  const onlineData = onlineRes.ok ? onlineRes.data : null;
+  const lastActiveMap: Record<string, string | number> = {
+    ...(onlineData?.last_seen ?? {}),
+    ...(onlineData?.lastSeen ?? {}),
+    ...(onlineData?.last_active ?? {}),
+    ...(onlineData?.lastActive ?? {}),
+  };
+
+  return {
+    posts: postsRes.ok && Array.isArray(postsRes.data) ? postsRes.data : null,
+    users: usersRes.ok && Array.isArray(usersRes.data) ? usersRes.data : null,
+    statuses: onlineData?.statuses ? onlineData.statuses : {},
+    lastActiveMap,
     dailyPrompt: promptRes.ok && promptRes.data?.prompt ? promptRes.data.prompt : null,
   };
 }
@@ -421,6 +467,11 @@ export async function updateLiveProfile(
   });
 }
 
+export async function fetchConversations(): Promise<BackendConversation[]> {
+  const res = await apiRequest<BackendConversation[]>('/api/chat/conversations');
+  return res.ok && Array.isArray(res.data) ? res.data : [];
+}
+
 export async function fetchRoomMessages(
   room: string,
   limit = 50
@@ -460,11 +511,11 @@ export async function reactChatMessage(messageId: string, emoji: string) {
   });
 }
 
-export async function markRoomRead(room: string) {
+export async function markRoomRead(room: string, username?: string) {
   return apiRequest('/api/chat/mark-read', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ room }),
+    body: JSON.stringify(username ? { room, username } : { room }),
   });
 }
 

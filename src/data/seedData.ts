@@ -81,6 +81,7 @@ export const DEFAULT_PREFERENCES: StudioPreferences = {
   cardDensity: 'airy',
   showPromptBanner: true,
   showCardCaptions: true,
+  showMoodStatuses: true,
 };
 
 export const CURRENT_USER_ID = 'me';

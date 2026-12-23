@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Columns3, Play, Plus, RotateCcw } from 'lucide-react';
 import { DAILY_PROMPT, LIVE_EVENT } from '../data/seedData';
 import { DAILY_PROMPT_MASCOT, EMPTY_STATE_MASCOT } from '../data/stickers';
@@ -10,11 +10,17 @@ import type {
   StudioPreferences,
 } from '../types/studio';
 import {
-  distributeMasonryColumns,
-  filterPins,
-  getMasonryGapClass,
-} from '../utils/studioLogic';
+  buildFeedHighlights,
+  distributeFeedMasonryColumns,
+  filterHighlights,
+  interleaveFeedItems,
+} from '../utils/feedHighlights';
+import { filterPins, getMasonryGapClass } from '../utils/studioLogic';
+import { HighlightCard } from './HighlightCard';
 import { PinCard } from './PinCard';
+import { BADGE_DEFINITIONS } from './UserBadges';
+
+const LIKED_HIGHLIGHTS_KEY = 'progress:liked-highlights:v1';
 
 interface ExploreFeedViewProps {
   pins: ProgressPin[];
@@ -24,6 +30,7 @@ interface ExploreFeedViewProps {
   searchQuery: string;
   preferences: StudioPreferences;
   dailyPromptQuestion?: string | null;
+  loading?: boolean;
   onSelectCategory: (category: FeedCategory) => void;
   onChangeColumns: (cols: 2 | 3 | 4 | 5) => void;
   onResetSearch: () => void;
@@ -51,6 +58,7 @@ export function ExploreFeedView({
   searchQuery,
   preferences,
   dailyPromptQuestion,
+  loading = false,
   onSelectCategory,
   onChangeColumns,
   onResetSearch,
@@ -61,14 +69,62 @@ export function ExploreFeedView({
   onOpenComposer,
   onJoinWatchTogether,
 }: ExploreFeedViewProps) {
+  const [likedHighlightIds, setLikedHighlightIds] = useState<string[]>(() => {
+    try {
+      const raw = window.localStorage.getItem(LIKED_HIGHLIGHTS_KEY);
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed)
+        ? parsed.filter((id): id is string => typeof id === 'string')
+        : [];
+    } catch {
+      return [];
+    }
+  });
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        LIKED_HIGHLIGHTS_KEY,
+        JSON.stringify(likedHighlightIds)
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [likedHighlightIds]);
+
+  const handleToggleHighlightLike = (id: string) => {
+    setLikedHighlightIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
   const filteredPins = useMemo(
     () => filterPins(pins, makersById, activeCategory, searchQuery),
     [pins, makersById, activeCategory, searchQuery]
   );
 
+  const allHighlights = useMemo(
+    () =>
+      buildFeedHighlights(
+        makersById,
+        (badgeId) => BADGE_DEFINITIONS[badgeId]?.label
+      ),
+    [makersById]
+  );
+
+  const filteredHighlights = useMemo(
+    () => filterHighlights(allHighlights, makersById, activeCategory, searchQuery),
+    [allHighlights, makersById, activeCategory, searchQuery]
+  );
+
+  const feedItems = useMemo(
+    () => interleaveFeedItems(filteredPins, filteredHighlights),
+    [filteredPins, filteredHighlights]
+  );
+
   const columns = useMemo(
-    () => distributeMasonryColumns(filteredPins, preferences.masonryColumns),
-    [filteredPins, preferences.masonryColumns]
+    () => distributeFeedMasonryColumns(feedItems, preferences.masonryColumns),
+    [feedItems, preferences.masonryColumns]
   );
 
   const gapClass = getMasonryGapClass(preferences.cardDensity);
@@ -211,6 +267,7 @@ export function ExploreFeedView({
             style={{ color: 'var(--studio-ink-muted)' }}
           >
             {filteredPins.length} pins
+            {filteredHighlights.length > 0 ? ` · ${filteredHighlights.length} live highlights` : ''}
           </span>
           <div
             className="hidden md:inline-flex items-center gap-1 p-1 rounded-xl border"
@@ -245,7 +302,38 @@ export function ExploreFeedView({
       </div>
 
       {/* Pinterest Staggered Masonry Grid */}
-      {filteredPins.length === 0 ? (
+      {loading && feedItems.length === 0 ? (
+        <div
+          className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4"
+          aria-label="Loading live posts"
+        >
+          {[0, 1, 2, 3, 4, 5, 6, 7].map((idx) => (
+            <div
+              key={idx}
+              className="rounded-2xl border overflow-hidden animate-pulse"
+              style={{
+                backgroundColor: 'var(--studio-surface)',
+                borderColor: 'var(--studio-border)',
+              }}
+            >
+              <div
+                className={idx % 3 === 0 ? 'h-56' : idx % 2 === 0 ? 'h-44' : 'h-36'}
+                style={{ backgroundColor: 'var(--studio-surface-muted)' }}
+              />
+              <div className="p-3.5 space-y-2">
+                <div
+                  className="h-3.5 w-3/4 rounded"
+                  style={{ backgroundColor: 'var(--studio-surface-muted)' }}
+                />
+                <div
+                  className="h-3 w-1/2 rounded"
+                  style={{ backgroundColor: 'var(--studio-surface-muted)' }}
+                />
+              </div>
+            </div>
+          ))}
+        </div>
+      ) : feedItems.length === 0 ? (
         <div
           className="rounded-2xl border p-12 text-center space-y-3"
           style={{
@@ -280,43 +368,69 @@ export function ExploreFeedView({
         <>
           {/* Responsive mobile/tablet fallback columns, desktop exact masonry */}
           <div className="hidden lg:flex items-start w-full" style={{ gap: preferences.cardDensity === 'compact' ? '0.875rem' : '1.25rem' }}>
-            {columns.map((colPins, colIdx) => (
+            {columns.map((colItems, colIdx) => (
               <div key={colIdx} className={`flex-1 min-w-0 flex flex-col ${gapClass}`}>
-                {colPins.map((pin) => (
-                  <PinCard
-                    key={pin.id}
-                    pin={pin}
-                    author={makersById[pin.authorId]}
-                    boards={boards}
-                    radiusPreset={preferences.cardRadius}
-                    densityPreset={preferences.cardDensity}
-                    showCaptions={preferences.showCardCaptions}
-                    onOpenPin={onOpenPin}
-                    onToggleLike={onToggleLike}
-                    onQuickSave={onQuickSave}
-                    onOpenMaker={onOpenMaker}
-                  />
-                ))}
+                {colItems.map((entry) =>
+                  entry.kind === 'highlight' ? (
+                    <HighlightCard
+                      key={entry.id}
+                      item={entry.highlight}
+                      maker={makersById[entry.highlight.makerId]}
+                      radiusPreset={preferences.cardRadius}
+                      liked={likedHighlightIds.includes(entry.id)}
+                      onToggleLike={handleToggleHighlightLike}
+                      onOpenMaker={onOpenMaker}
+                      onJoinStream={onJoinWatchTogether}
+                    />
+                  ) : (
+                    <PinCard
+                      key={entry.id}
+                      pin={entry.pin}
+                      author={makersById[entry.pin.authorId]}
+                      boards={boards}
+                      radiusPreset={preferences.cardRadius}
+                      densityPreset={preferences.cardDensity}
+                      showCaptions={preferences.showCardCaptions}
+                      onOpenPin={onOpenPin}
+                      onToggleLike={onToggleLike}
+                      onQuickSave={onQuickSave}
+                      onOpenMaker={onOpenMaker}
+                    />
+                  )
+                )}
               </div>
             ))}
           </div>
 
           <div className={`grid grid-cols-1 sm:grid-cols-2 lg:hidden ${gapClass}`}>
-            {filteredPins.map((pin) => (
-              <PinCard
-                key={pin.id}
-                pin={pin}
-                author={makersById[pin.authorId]}
-                boards={boards}
-                radiusPreset={preferences.cardRadius}
-                densityPreset={preferences.cardDensity}
-                showCaptions={preferences.showCardCaptions}
-                onOpenPin={onOpenPin}
-                onToggleLike={onToggleLike}
-                onQuickSave={onQuickSave}
-                onOpenMaker={onOpenMaker}
-              />
-            ))}
+            {feedItems.map((entry) =>
+              entry.kind === 'highlight' ? (
+                <HighlightCard
+                  key={entry.id}
+                  item={entry.highlight}
+                  maker={makersById[entry.highlight.makerId]}
+                  radiusPreset={preferences.cardRadius}
+                  liked={likedHighlightIds.includes(entry.id)}
+                  onToggleLike={handleToggleHighlightLike}
+                  onOpenMaker={onOpenMaker}
+                  onJoinStream={onJoinWatchTogether}
+                />
+              ) : (
+                <PinCard
+                  key={entry.id}
+                  pin={entry.pin}
+                  author={makersById[entry.pin.authorId]}
+                  boards={boards}
+                  radiusPreset={preferences.cardRadius}
+                  densityPreset={preferences.cardDensity}
+                  showCaptions={preferences.showCardCaptions}
+                  onOpenPin={onOpenPin}
+                  onToggleLike={onToggleLike}
+                  onQuickSave={onQuickSave}
+                  onOpenMaker={onOpenMaker}
+                />
+              )
+            )}
           </div>
         </>
       )}
