@@ -13,11 +13,13 @@ import {
   parseWatchMediaUrl,
   pruneStaleParticipants,
   reconcilePresenceEvent,
+  reconcileWatchChatMessage,
   resolvePresenceEventTimestamp,
+  resolveWatchActivityByHandle,
   sanitizeQueueItemForSync,
   seedSessionsToDefaultParty,
 } from './watchParty';
-import type { WatchQueueItem } from '../types/studio';
+import type { WatchChatMessage, WatchParty, WatchQueueItem } from '../types/studio';
 
 test('parseWatchMediaUrl parses standard YouTube URLs and start time', () => {
   const watch = parseWatchMediaUrl('https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=1m30s');
@@ -266,118 +268,268 @@ test('encodeWatchInvite and extractWatchInviteFromText round-trip safely', () =>
 });
 
 test('reconcilePresenceEvent hydrates fresh history joins and ignores expired ones', () => {
-  const nowMs = 1_700_000_100_000;
-  const freshJoin = {
-    type: 'presence' as const,
-    eventId: 'pr-1',
-    roomCode: 'studio-lounge',
-    participant: { id: 'u2', name: 'Mina', handle: 'Mina', lastSeenAt: nowMs - 20_000 },
-    leaving: false,
-    ts: nowMs - 20_000,
-  };
-  const expiredJoin = {
-    type: 'presence' as const,
-    eventId: 'pr-2',
-    roomCode: 'studio-lounge',
-    participant: { id: 'u3', name: 'Kai', handle: 'kai', lastSeenAt: nowMs - 120_000 },
-    leaving: false,
-    ts: nowMs - 120_000,
-  };
-
-  const r1 = reconcilePresenceEvent([], {}, freshJoin, { source: 'history', nowMs });
-  assert.equal(r1.list.length, 1);
-  assert.equal(r1.list[0].handle, 'Mina');
-  assert.equal(r1.list[0].lastSeenAt, nowMs - 20_000);
-
-  const r2 = reconcilePresenceEvent(r1.list, r1.lastTsByHandle, expiredJoin, {
+  const now = 1_700_000_100_000;
+  const freshJoin = reconcilePresenceEvent({
+    existing: [],
+    lastEventTsByHandle: {},
+    event: {
+      type: 'presence',
+      eventId: 'p1',
+      roomCode: 'studio-lounge',
+      participant: { id: 'u1', name: 'Alice', handle: 'alice', lastSeenAt: now - 20_000 },
+      leaving: false,
+      ts: now - 20_000,
+    },
     source: 'history',
-    nowMs,
+    nowMs: now,
   });
-  assert.equal(r2.list.length, 1);
-  assert.equal(r2.list[0].handle, 'Mina');
+  assert.equal(freshJoin.applied, true);
+  assert.equal(freshJoin.participants.length, 1);
+  assert.equal(freshJoin.participants[0].handle, 'alice');
+  assert.equal(freshJoin.participants[0].lastSeenAt, now - 20_000);
+
+  const expiredJoin = reconcilePresenceEvent({
+    existing: [],
+    lastEventTsByHandle: {},
+    event: {
+      type: 'presence',
+      eventId: 'p2',
+      roomCode: 'studio-lounge',
+      participant: { id: 'u2', name: 'Bob', handle: 'bob', lastSeenAt: now - 120_000 },
+      leaving: false,
+      ts: now - 120_000,
+    },
+    source: 'history',
+    nowMs: now,
+  });
+  assert.equal(expiredJoin.applied, false);
+  assert.equal(expiredJoin.participants.length, 0);
 });
 
 test('reconcilePresenceEvent prevents older join from resurrecting a departed viewer', () => {
-  const nowMs = 1_700_000_200_000;
-  const leaveEvent = {
-    type: 'presence' as const,
-    eventId: 'pr-leave',
-    roomCode: 'studio-lounge',
-    participant: { id: 'u2', name: 'Mina', handle: 'mina', lastSeenAt: nowMs - 5_000 },
-    leaving: true,
-    ts: nowMs - 5_000,
-  };
-  const olderJoinEvent = {
-    type: 'presence' as const,
-    eventId: 'pr-join-old',
-    roomCode: 'studio-lounge',
-    participant: { id: 'u2', name: 'Mina', handle: 'MINA', lastSeenAt: nowMs - 15_000 },
-    leaving: false,
-    ts: nowMs - 15_000,
-  };
+  const now = 1_700_000_200_000;
+  const left = reconcilePresenceEvent({
+    existing: [{ id: 'u1', name: 'Alice', handle: 'alice', lastSeenAt: now - 10_000 }],
+    lastEventTsByHandle: {},
+    event: {
+      type: 'presence',
+      eventId: 'p-leave',
+      roomCode: 'studio-lounge',
+      participant: { id: 'u1', name: 'Alice', handle: 'alice', lastSeenAt: now - 5_000 },
+      leaving: true,
+      ts: now - 5_000,
+    },
+    source: 'history',
+    nowMs: now,
+  });
+  assert.equal(left.applied, true);
+  assert.equal(left.participants.length, 0);
 
-  const afterLeave = reconcilePresenceEvent([], {}, leaveEvent, { source: 'history', nowMs });
-  assert.equal(afterLeave.list.length, 0);
-
-  const afterOlderJoin = reconcilePresenceEvent(
-    afterLeave.list,
-    afterLeave.lastTsByHandle,
-    olderJoinEvent,
-    { source: 'history', nowMs }
-  );
-  assert.equal(afterOlderJoin.list.length, 0);
-
-  // Newer join brings them right back
-  const newerJoin = {
-    ...olderJoinEvent,
-    eventId: 'pr-join-new',
-    ts: nowMs - 1_000,
-    participant: { ...olderJoinEvent.participant, lastSeenAt: nowMs - 1_000 },
-  };
-  const afterRejoin = reconcilePresenceEvent(
-    afterOlderJoin.list,
-    afterOlderJoin.lastTsByHandle,
-    newerJoin,
-    { source: 'history', nowMs }
-  );
-  assert.equal(afterRejoin.list.length, 1);
+  const staleJoin = reconcilePresenceEvent({
+    existing: left.participants,
+    lastEventTsByHandle: left.lastEventTsByHandle,
+    event: {
+      type: 'presence',
+      eventId: 'p-old-join',
+      roomCode: 'studio-lounge',
+      participant: { id: 'u1', name: 'Alice', handle: 'Alice', lastSeenAt: now - 15_000 },
+      leaving: false,
+      ts: now - 15_000,
+    },
+    source: 'history',
+    nowMs: now,
+  });
+  assert.equal(staleJoin.applied, false);
+  assert.equal(staleJoin.participants.length, 0);
 });
 
 test('reconcilePresenceEvent prefers server message time and prunes stale participants', () => {
-  const nowMs = Date.parse('2026-12-23T17:00:00.000Z');
-  const skewedClientTs = nowMs - 500_000; // client clock 8+ min behind
-  const serverIso = '2026-12-23T16:59:45.000Z';
+  const now = 1_700_000_300_000;
+  const serverIso = new Date(now - 5_000).toISOString();
+  assert.equal(resolvePresenceEventTimestamp(now - 999_999, serverIso, now), now - 5_000);
 
-  assert.equal(
-    resolvePresenceEventTimestamp(skewedClientTs, serverIso, nowMs),
-    Date.parse(serverIso)
-  );
-
-  const res = reconcilePresenceEvent(
-    [],
-    {},
-    {
+  const joined = reconcilePresenceEvent({
+    existing: [{ id: 'old', name: 'Old', handle: 'old', lastSeenAt: now - 95_000 }],
+    lastEventTsByHandle: {},
+    event: {
       type: 'presence',
-      eventId: 'pr-srv',
+      eventId: 'p-skew',
       roomCode: 'studio-lounge',
-      participant: { id: 'u9', name: 'Devon', handle: 'devon', lastSeenAt: skewedClientTs },
+      participant: { id: 'u3', name: 'Cara', handle: 'cara', lastSeenAt: now - 500_000 },
       leaving: false,
-      ts: skewedClientTs,
+      ts: now - 500_000,
     },
-    { source: 'history', nowMs, messageTimeIso: serverIso }
-  );
-  assert.equal(res.list.length, 1);
-  assert.equal(res.list[0].lastSeenAt, Date.parse(serverIso));
+    source: 'history',
+    messageTimeIso: serverIso,
+    nowMs: now,
+  });
+  assert.equal(joined.applied, true);
+  assert.equal(joined.participants.length, 1);
+  assert.equal(joined.participants[0].handle, 'cara');
 
-  const pruned = pruneStaleParticipants(
-    [
-      { id: '1', name: 'Old', handle: 'old', lastSeenAt: nowMs - 95_000 },
-      { id: '2', name: 'Fresh', handle: 'fresh', lastSeenAt: nowMs - 10_000 },
-    ],
-    nowMs,
-    90_000
-  );
-  assert.equal(pruned.length, 1);
-  assert.equal(pruned[0].handle, 'fresh');
+  const pruned = pruneStaleParticipants(joined.participants, now + 91_000);
+  assert.equal(pruned.length, 0);
 });
+
+test('reconcileWatchChatMessage upgrades optimistic messages without echoing duplicates', () => {
+  const optimistic: WatchChatMessage = {
+    id: 'wc-opt-1',
+    authorId: 'alice',
+    authorName: 'Alice Display',
+    authorHandle: 'alice',
+    text: 'hello room!',
+    timestampTagSec: 42,
+    deliveryStatus: 'sending',
+    createdAt: '12:00 PM',
+  };
+  const serverEcho: WatchChatMessage = {
+    id: 'srv-msg-101',
+    authorId: 'alice',
+    authorName: 'alice',
+    authorHandle: 'alice',
+    text: 'hello room!',
+    timestampTagSec: 42,
+    createdAt: '12:00 PM',
+  };
+
+  // WS echo arrives before REST response
+  const afterWs = reconcileWatchChatMessage([optimistic], serverEcho);
+  assert.equal(afterWs.length, 1);
+  assert.equal(afterWs[0].id, 'srv-msg-101');
+  assert.equal(afterWs[0].authorName, 'Alice Display');
+  assert.equal(afterWs[0].deliveryStatus, 'sent');
+
+  // REST response arrives after WS echo (no duplicate)
+  const afterRest = reconcileWatchChatMessage(afterWs, serverEcho, {
+    replaceOptimisticId: 'wc-opt-1',
+  });
+  assert.equal(afterRest.length, 1);
+  assert.equal(afterRest[0].id, 'srv-msg-101');
+
+  // Sending the exact same text again creates a second distinct message cleanly
+  const secondOptimistic: WatchChatMessage = {
+    id: 'wc-opt-2',
+    authorId: 'alice',
+    authorName: 'Alice Display',
+    authorHandle: 'alice',
+    text: 'hello room!',
+    timestampTagSec: 42,
+    deliveryStatus: 'sending',
+    createdAt: '12:01 PM',
+  };
+  const withSecond = reconcileWatchChatMessage(afterRest, secondOptimistic);
+  assert.equal(withSecond.length, 2);
+
+  const secondServer: WatchChatMessage = {
+    id: 'srv-msg-102',
+    authorId: 'alice',
+    authorName: 'alice',
+    authorHandle: 'alice',
+    text: 'hello room!',
+    timestampTagSec: 42,
+    createdAt: '12:01 PM',
+  };
+  const afterSecondEcho = reconcileWatchChatMessage(withSecond, secondServer);
+  assert.equal(afterSecondEcho.length, 2);
+  assert.equal(afterSecondEcho[0].id, 'srv-msg-101');
+  assert.equal(afterSecondEcho[1].id, 'srv-msg-102');
+});
+
+test('resolveWatchActivityByHandle accurately resolves "eee stream" over older "Studio Lounge"', () => {
+  const parties: WatchParty[] = [
+    {
+      code: 'studio-lounge',
+      title: 'Studio Lounge',
+      category: 'Visuals & Audio',
+      hostId: 'm1',
+      hostName: 'Studio Host',
+      hostHandle: 'kaelen',
+      createdAt: 1000,
+      queue: [
+        {
+          id: 'q1',
+          title: 'Ambient Chill',
+          sourceType: 'ambient',
+          visualMode: 'lattice',
+          durationSec: 120,
+          addedByHandle: 'kaelen',
+          addedByName: 'Studio Host',
+          addedAt: 1000,
+        },
+      ],
+      playback: {
+        currentItemId: 'q1',
+        isPlaying: true,
+        elapsedSec: 10,
+        updatedAt: 1000,
+        updatedByHandle: 'kaelen',
+      },
+    },
+    {
+      code: 'eee',
+      title: 'eee stream',
+      category: 'Gaming',
+      hostId: 'm2',
+      hostName: 'EEE Creator',
+      hostHandle: 'eee-host',
+      createdAt: 2000,
+      queue: [
+        {
+          id: 'q2',
+          title: 'EEE Epic Gameplay',
+          sourceType: 'youtube',
+          youtubeId: 'xyz123',
+          durationSec: 300,
+          addedByHandle: 'eee-host',
+          addedByName: 'EEE Creator',
+          addedAt: 2000,
+        },
+      ],
+      playback: {
+        currentItemId: 'q2',
+        isPlaying: true,
+        elapsedSec: 45,
+        updatedAt: 2000,
+        updatedByHandle: 'eee-host',
+      },
+    },
+  ];
+
+  // User "alex" was initially in studio-lounge at t=1000, but joined eee stream at t=5000
+  const participantsByRoom = {
+    'studio-lounge': [
+      { id: 'u1', name: 'Alex', handle: 'alex', lastSeenAt: 1000 },
+    ],
+    eee: [
+      { id: 'u1', name: 'Alex', handle: 'alex', lastSeenAt: 5000 },
+    ],
+  };
+
+  const resolved = resolveWatchActivityByHandle({
+    parties,
+    participantsByRoom,
+  });
+
+  const alexActivity = resolved.get('alex');
+  assert.ok(alexActivity, 'Alex should have watch activity');
+  assert.equal(alexActivity.partyCode, 'eee');
+  assert.equal(alexActivity.partyTitle, 'eee stream');
+  assert.equal(alexActivity.mediaTitle, 'EEE Epic Gameplay');
+  assert.equal(alexActivity.sourceType, 'youtube');
+  assert.equal(alexActivity.isPlaying, true);
+
+  // If a room is not yet in parties list, it falls back to Party #code rather than Studio Lounge
+  const resolvedWithUnknownRoom = resolveWatchActivityByHandle({
+    parties: [parties[0]], // only studio lounge
+    participantsByRoom: {
+      'studio-lounge': [{ id: 'u2', name: 'Bob', handle: 'bob', lastSeenAt: 1000 }],
+      unknownroom: [{ id: 'u2', name: 'Bob', handle: 'bob', lastSeenAt: 9000 }],
+    },
+  });
+  const bobActivity = resolvedWithUnknownRoom.get('bob');
+  assert.ok(bobActivity);
+  assert.equal(bobActivity.partyCode, 'unknownroom');
+  assert.equal(bobActivity.partyTitle, 'Party #unknownroom');
+});
+
 

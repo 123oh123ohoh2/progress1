@@ -22,8 +22,8 @@ import { playReceiveSound } from '../utils/soundEffects';
 import {
   DEFAULT_WATCH_PARTY_CODE,
   WATCH_LOBBY_ROOM,
-  WATCH_PARTIES_STORAGE_KEY,
   WATCH_PARTICIPANT_TTL_MS,
+  WATCH_PARTIES_STORAGE_KEY,
   applyWatchEventToParty,
   buildWatchRoomId,
   decodeWatchEvent,
@@ -33,6 +33,7 @@ import {
   normalizeRoomCode,
   pruneStaleParticipants,
   reconcilePresenceEvent,
+  reconcileWatchChatMessage,
   sanitizeQueueItemForSync,
   seedSessionsToDefaultParty,
 } from '../utils/watchParty';
@@ -134,17 +135,19 @@ export function useWatchParties({
 
   const bcRef = useRef<BroadcastChannel | null>(null);
   const seenEventsRef = useRef<Set<string>>(new Set());
+  const presenceLastTsRef = useRef<Record<string, Record<string, number>>>({});
   const reactionSeqRef = useRef(0);
   const noticeSeqRef = useRef(0);
   const remoteDisabledRoomsRef = useRef<Set<string>>(new Set());
-  const presenceLastTsRef = useRef<Record<string, Record<string, number>>>({});
   const currentUserRef = useRef(currentUser);
   const activeCodeRef = useRef(activePartyCode);
   const partiesRef = useRef(parties);
+  const participantsByRoomRef = useRef(participantsByRoom);
 
   currentUserRef.current = currentUser;
   activeCodeRef.current = activePartyCode;
   partiesRef.current = parties;
+  participantsByRoomRef.current = participantsByRoom;
 
   // Persist watch parties locally so refreshes keep created rooms and queues
   useEffect(() => {
@@ -187,7 +190,7 @@ export function useWatchParties({
     (
       event: WatchProtocolEvent,
       source: 'local' | 'remote' | 'history',
-      messageTimeIso?: string | number | null
+      messageTimeIso?: string | null
     ) => {
       const code = normalizeRoomCode(event.roomCode);
       if (!code) return;
@@ -212,21 +215,23 @@ export function useWatchParties({
         setParties((prev) => {
           const exists = prev.find((p) => normalizeRoomCode(p.code) === code);
           if (!exists) return [normalizedParty, ...prev];
-          if (normalizedParty.playback.updatedAt >= exists.playback.updatedAt) {
-            return prev.map((p) =>
-              normalizeRoomCode(p.code) === code
-                ? {
-                    ...exists,
-                    ...normalizedParty,
-                    queue:
-                      normalizedParty.queue.length >= exists.queue.length
-                        ? normalizedParty.queue
-                        : exists.queue,
-                  }
-                : p
-            );
-          }
-          return prev;
+          const hasNewerPlayback = normalizedParty.playback.updatedAt >= exists.playback.updatedAt;
+          return prev.map((p) => {
+            if (normalizeRoomCode(p.code) !== code) return p;
+            return {
+              ...exists,
+              title: normalizedParty.title || exists.title,
+              category: normalizedParty.category || exists.category,
+              hostId: normalizedParty.hostId || exists.hostId,
+              hostName: normalizedParty.hostName || exists.hostName,
+              hostHandle: normalizedParty.hostHandle || exists.hostHandle,
+              playback: hasNewerPlayback ? normalizedParty.playback : exists.playback,
+              queue:
+                hasNewerPlayback && normalizedParty.queue.length >= exists.queue.length
+                  ? normalizedParty.queue
+                  : exists.queue,
+            };
+          });
         });
         return;
       }
@@ -249,17 +254,42 @@ export function useWatchParties({
         const presenceEvent = event;
         const now = Date.now();
         setParticipantsByRoom((prev) => {
-          const currentList = prev[code] || [];
-          const prevLastTs = presenceLastTsRef.current[code] || {};
-          const reconciled = reconcilePresenceEvent(currentList, prevLastTs, presenceEvent, {
+          const existingList = prev[code] || [];
+          const result = reconcilePresenceEvent({
+            existing: existingList,
+            lastEventTsByHandle: presenceLastTsRef.current[code] || {},
+            event: presenceEvent,
             source,
+            messageTimeIso,
             nowMs: now,
             ttlMs: WATCH_PARTICIPANT_TTL_MS,
-            messageTimeIso,
           });
-          presenceLastTsRef.current[code] = reconciled.lastTsByHandle;
-          if (!reconciled.changed) return prev;
-          return { ...prev, [code]: reconciled.list };
+          presenceLastTsRef.current[code] = result.lastEventTsByHandle;
+          if (
+            !result.applied &&
+            result.participants.length === existingList.length
+          ) {
+            return prev;
+          }
+          const next: Record<string, WatchParticipant[]> = {
+            ...prev,
+            [code]: result.participants,
+          };
+          // If participant joined this room (not leaving), prune them from other rooms so they don't linger in studio-lounge
+          if (!presenceEvent.leaving && presenceEvent.participant?.handle) {
+            const joinedHandle = presenceEvent.participant.handle.toLowerCase();
+            for (const otherCode of Object.keys(next)) {
+              if (otherCode !== code && next[otherCode]) {
+                const filtered = next[otherCode].filter(
+                  (p) => p.handle.toLowerCase() !== joinedHandle
+                );
+                if (filtered.length !== next[otherCode].length) {
+                  next[otherCode] = filtered;
+                }
+              }
+            }
+          }
+          return next;
         });
         return;
       }
@@ -268,8 +298,8 @@ export function useWatchParties({
         const chatMessage = event.message;
         setMessagesByRoom((prev) => {
           const list = prev[code] || [];
-          if (list.some((m) => m.id === chatMessage.id)) return prev;
-          return { ...prev, [code]: [...list.slice(-149), chatMessage] };
+          const next = reconcileWatchChatMessage(list, chatMessage);
+          return next === list ? prev : { ...prev, [code]: next };
         });
         if (
           source === 'remote' &&
@@ -368,96 +398,112 @@ export function useWatchParties({
     };
   }, [applyEventInternal]);
 
-  // Hydrate & periodically poll lobby parties + room presence when signed in
-  // so viewers show up across the user list even when browsing other views.
+  // Periodically hydrate lobby parties & active rooms so even users on the Home page
+  // see live watchers in the right-hand online list and party invite cards.
   useEffect(() => {
     if (!liveUser) return;
     let cancelled = false;
 
-    const hydrateRoomPresence = async (rawCode: string, includeChat = false) => {
+    const hydrateRoom = async (rawCode: string, includeChat: boolean) => {
       const code = normalizeRoomCode(rawCode);
       if (!code) return;
       const roomId = buildWatchRoomId(code);
-      const msgs = await fetchRoomMessages(roomId, includeChat ? 100 : 60);
-      if (cancelled || !msgs || msgs.length === 0) return;
+      if (remoteDisabledRoomsRef.current.has(roomId)) return;
+      const msgs = await fetchRoomMessages(roomId, includeChat ? 100 : 40).catch(() => null);
+      if (cancelled || !msgs) return;
 
       const chatItems: WatchChatMessage[] = [];
       for (const m of msgs) {
         const decoded = decodeWatchEvent(m.body);
         if (decoded) {
-          if (includeChat || decoded.type === 'presence' || decoded.type === 'party_upsert' || decoded.type === 'party_end') {
-            applyEventInternal(decoded, 'history', m.time);
-          }
+          applyEventInternal(decoded, 'history', m.time);
         } else if (includeChat && !isWatchProtocolBody(m.body)) {
           chatItems.push(backendMsgToWatchChat(m));
         }
       }
-
       if (includeChat && chatItems.length > 0) {
         setMessagesByRoom((prev) => {
           const existing = prev[code] || [];
-          const existingIds = new Set(existing.map((x) => x.id));
-          const merged = [
-            ...existing,
-            ...chatItems.filter((item) => !existingIds.has(item.id)),
-          ];
-          return { ...prev, [code]: merged.slice(-150) };
+          let next = existing;
+          for (const item of chatItems) {
+            next = reconcileWatchChatMessage(next, item);
+          }
+          return next === existing ? prev : { ...prev, [code]: next };
         });
       }
     };
 
-    const syncLobbyAndPresence = async () => {
+    const pollLobbyAndRooms = async () => {
       if (cancelled || document.hidden) return;
-      const lobbyMsgs = await fetchRoomMessages(WATCH_LOBBY_ROOM, 60);
+      const lobbyMsgs = await fetchRoomMessages(WATCH_LOBBY_ROOM, 60).catch(() => null);
       if (cancelled) return;
-      if (lobbyMsgs && lobbyMsgs.length > 0) {
+
+      const discoveredCodes = new Set<string>([DEFAULT_WATCH_PARTY_CODE]);
+      const currentActive = normalizeRoomCode(activeCodeRef.current);
+      if (currentActive) discoveredCodes.add(currentActive);
+
+      if (lobbyMsgs) {
         for (const m of lobbyMsgs) {
           const decoded = decodeWatchEvent(m.body);
           if (decoded && (decoded.type === 'party_upsert' || decoded.type === 'party_end')) {
             applyEventInternal(decoded, 'history', m.time);
+            const roomCode = normalizeRoomCode(decoded.roomCode);
+            if (roomCode && decoded.type === 'party_upsert' && !decoded.party.ended) {
+              discoveredCodes.add(roomCode);
+            } else if (roomCode && decoded.type === 'party_end') {
+              discoveredCodes.delete(roomCode);
+            }
           }
         }
       }
 
-      const codesToPoll = new Set<string>([DEFAULT_WATCH_PARTY_CODE]);
-      const active = normalizeRoomCode(activeCodeRef.current);
-      if (active) codesToPoll.add(active);
       for (const p of partiesRef.current) {
-        if (codesToPoll.size >= MAX_BG_ROOMS_POLLED) break;
         if (!p.ended) {
-          const c = normalizeRoomCode(p.code);
-          if (c) codesToPoll.add(c);
+          const code = normalizeRoomCode(p.code);
+          if (code) discoveredCodes.add(code);
         }
       }
 
+      for (const roomKey of Object.keys(participantsByRoomRef.current)) {
+        const code = normalizeRoomCode(roomKey);
+        if (code) discoveredCodes.add(code);
+      }
+
+      // Always prioritize default room and active room when capping background room polls
+      const orderedCodes = [
+        ...(currentActive ? [currentActive] : []),
+        DEFAULT_WATCH_PARTY_CODE,
+        ...Array.from(discoveredCodes),
+      ];
+      const uniqueCodes = Array.from(new Set(orderedCodes)).slice(0, MAX_BG_ROOMS_POLLED);
+
       await Promise.all(
-        Array.from(codesToPoll).map((code) =>
-          hydrateRoomPresence(code, isActiveView && code === active)
-        )
+        uniqueCodes.map((code) => hydrateRoom(code, isActiveView && code === currentActive))
       );
 
-      // Prune any participants whose TTL has elapsed
+      // Prune stale participants across all rooms after hydration
       const now = Date.now();
       setParticipantsByRoom((prev) => {
         let changed = false;
         const next: Record<string, WatchParticipant[]> = {};
-        for (const [k, list] of Object.entries(prev)) {
+        for (const [roomKey, list] of Object.entries(prev)) {
           const fresh = pruneStaleParticipants(list, now, WATCH_PARTICIPANT_TTL_MS);
-          next[k] = fresh;
+          next[roomKey] = fresh;
           if (fresh !== list) changed = true;
         }
         return changed ? next : prev;
       });
     };
 
-    void syncLobbyAndPresence();
+    void pollLobbyAndRooms();
+    const pollIntervalMs = isActiveView ? ACTIVE_ROOM_POLL_MS : LOBBY_POLL_MS;
     const timer = window.setInterval(() => {
-      void syncLobbyAndPresence();
-    }, isActiveView ? ACTIVE_ROOM_POLL_MS : LOBBY_POLL_MS);
+      void pollLobbyAndRooms();
+    }, pollIntervalMs);
 
     const onVisibility = () => {
       if (!document.hidden) {
-        void syncLobbyAndPresence();
+        void pollLobbyAndRooms();
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
@@ -469,12 +515,15 @@ export function useWatchParties({
     };
   }, [liveUser, isActiveView, activePartyCode, applyEventInternal]);
 
-  // Broadcast presence heartbeat (both BroadcastChannel AND backend) while in Watch Together
+  // Broadcast presence heartbeat while in Watch Together (both local tabs and remote backend)
   useEffect(() => {
     if (!isActiveView || !activePartyCode) return;
-    // Avoid broadcasting a transient 'guest' placeholder while live profile is still loading
-    if (liveUser && currentUser.handle.toLowerCase() === 'guest') return;
     const code = normalizeRoomCode(activePartyCode);
+
+    // Avoid broadcasting a transient guest handle while the signed-in profile is still hydrating
+    if (liveUser && currentUser.handle.toLowerCase() === 'guest') {
+      return;
+    }
 
     const buildPresenceEvent = (leaving: boolean): WatchProtocolEvent => {
       const u = currentUserRef.current;
@@ -494,11 +543,11 @@ export function useWatchParties({
       };
     };
 
-    const sendRemotePresence = (leaving = false) => {
+    const sendRemotePresence = (leaving: boolean) => {
       dispatchEvent(buildPresenceEvent(leaving));
     };
 
-    const sendLocalPresence = (leaving = false) => {
+    const sendLocalPresence = (leaving: boolean) => {
       const evt = buildPresenceEvent(leaving);
       applyEventInternal(evt, 'local');
       try {
@@ -510,13 +559,8 @@ export function useWatchParties({
 
     sendRemotePresence(false);
 
-    const remoteTimer = window.setInterval(() => {
-      sendRemotePresence(false);
-    }, REMOTE_HEARTBEAT_MS);
-
     const localTimer = window.setInterval(() => {
       sendLocalPresence(false);
-      // Prune stale viewers across rooms
       const now = Date.now();
       setParticipantsByRoom((prev) => {
         const list = prev[code] || [];
@@ -525,25 +569,30 @@ export function useWatchParties({
       });
     }, LOCAL_HEARTBEAT_MS);
 
+    const remoteTimer = liveUser
+      ? window.setInterval(() => {
+          if (!document.hidden) {
+            sendRemotePresence(false);
+          }
+        }, REMOTE_HEARTBEAT_MS)
+      : null;
+
     const onPageHide = () => {
       sendLocalPresence(true);
     };
     window.addEventListener('pagehide', onPageHide);
 
     return () => {
-      window.clearInterval(remoteTimer);
       window.clearInterval(localTimer);
+      if (remoteTimer !== null) window.clearInterval(remoteTimer);
       window.removeEventListener('pagehide', onPageHide);
-      sendRemotePresence(true);
+      if (liveUser) {
+        sendRemotePresence(true);
+      } else {
+        sendLocalPresence(true);
+      }
     };
-  }, [
-    isActiveView,
-    activePartyCode,
-    liveUser,
-    currentUser.handle,
-    dispatchEvent,
-    applyEventInternal,
-  ]);
+  }, [isActiveView, activePartyCode, liveUser, currentUser.handle, dispatchEvent, applyEventInternal]);
 
   const selectOrJoinParty = useCallback(
     (rawCode: string) => {
@@ -633,21 +682,23 @@ export function useWatchParties({
     (text: string, stickerUrl?: string, timestampTagSec?: number) => {
       const code = normalizeRoomCode(activeCodeRef.current);
       const nowIso = new Date().toISOString();
+      const optId = `wc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       const msg: WatchChatMessage = {
-        id: `wc-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        id: optId,
         authorId: currentUser.id,
         authorName: currentUser.name,
         authorHandle: currentUser.handle,
         text,
         stickerUrl,
         timestampTagSec,
+        deliveryStatus: liveUser ? 'sending' : 'sent',
         createdAt: formatClockTime(nowIso),
       };
 
       // Local + cross-tab sync immediately
       setMessagesByRoom((prev) => ({
         ...prev,
-        [code]: [...(prev[code] || []).slice(-149), msg],
+        [code]: reconcileWatchChatMessage(prev[code] || [], msg),
       }));
       try {
         bcRef.current?.postMessage({
@@ -675,7 +726,34 @@ export function useWatchParties({
             room: buildWatchRoomId(code),
             author: liveUser.username,
             body: encodedBody,
-          });
+          })
+            .then((res) => {
+              if (res.ok && res.data?.id) {
+                const serverMsg = backendMsgToWatchChat(res.data);
+                setMessagesByRoom((prev) => {
+                  const list = prev[code] || [];
+                  const next = reconcileWatchChatMessage(list, serverMsg, {
+                    replaceOptimisticId: optId,
+                  });
+                  return next === list ? prev : { ...prev, [code]: next };
+                });
+              } else if (!res.ok) {
+                setMessagesByRoom((prev) => ({
+                  ...prev,
+                  [code]: (prev[code] || []).map((m) =>
+                    m.id === optId ? { ...m, deliveryStatus: 'failed' } : m
+                  ),
+                }));
+              }
+            })
+            .catch(() => {
+              setMessagesByRoom((prev) => ({
+                ...prev,
+                [code]: (prev[code] || []).map((m) =>
+                  m.id === optId ? { ...m, deliveryStatus: 'failed' } : m
+                ),
+              }));
+            });
         }
       }
     },
@@ -698,8 +776,8 @@ export function useWatchParties({
         const mapped = backendMsgToWatchChat(msg);
         setMessagesByRoom((prev) => {
           const list = prev[code] || [];
-          if (list.some((m) => m.id === mapped.id)) return prev;
-          return { ...prev, [code]: [...list.slice(-149), mapped] };
+          const next = reconcileWatchChatMessage(list, mapped);
+          return next === list ? prev : { ...prev, [code]: next };
         });
         const isSelf =
           liveUser && (msg.author || '').toLowerCase() === liveUser.username.toLowerCase();

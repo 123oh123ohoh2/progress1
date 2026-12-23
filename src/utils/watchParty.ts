@@ -1,5 +1,7 @@
 import type {
+  MakerProfile,
   WatchAmbientMode,
+  WatchChatMessage,
   WatchParticipant,
   WatchParty,
   WatchPlaybackState,
@@ -572,30 +574,24 @@ export function sanitizeQueueItemForSync(item: WatchQueueItem): WatchQueueItem |
 }
 
 export function pruneStaleParticipants(
-  list: WatchParticipant[],
+  participants: WatchParticipant[],
   nowMs = Date.now(),
   ttlMs = WATCH_PARTICIPANT_TTL_MS
 ): WatchParticipant[] {
-  const fresh = list.filter((p) => nowMs - p.lastSeenAt < ttlMs);
-  return fresh.length === list.length ? list : fresh;
+  const fresh = participants.filter((p) => nowMs - p.lastSeenAt < ttlMs);
+  return fresh.length === participants.length ? participants : fresh;
 }
 
 export function resolvePresenceEventTimestamp(
   eventTs: number,
-  messageTimeIso?: string | number | null,
+  messageTimeIso?: string | null,
   fallbackNowMs = Date.now()
 ): number {
-  let serverMs = NaN;
-  if (typeof messageTimeIso === 'number' && Number.isFinite(messageTimeIso)) {
-    serverMs = messageTimeIso;
-  } else if (typeof messageTimeIso === 'string' && messageTimeIso.trim()) {
+  if (messageTimeIso) {
     const parsed = Date.parse(messageTimeIso);
-    if (Number.isFinite(parsed)) {
-      serverMs = parsed;
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return parsed;
     }
-  }
-  if (Number.isFinite(serverMs)) {
-    return serverMs;
   }
   if (Number.isFinite(eventTs) && eventTs > 0) {
     return eventTs;
@@ -603,95 +599,274 @@ export function resolvePresenceEventTimestamp(
   return fallbackNowMs;
 }
 
-export function reconcilePresenceEvent(
-  currentList: WatchParticipant[],
-  lastTsByHandle: Record<string, number>,
-  event: Extract<WatchProtocolEvent, { type: 'presence' }>,
-  options: {
-    source: 'local' | 'remote' | 'history';
-    nowMs?: number;
-    ttlMs?: number;
-    messageTimeIso?: string | number | null;
-  }
-): {
-  list: WatchParticipant[];
-  lastTsByHandle: Record<string, number>;
-  changed: boolean;
+export function reconcilePresenceEvent(params: {
+  existing: WatchParticipant[];
+  lastEventTsByHandle: Record<string, number>;
+  event: Extract<WatchProtocolEvent, { type: 'presence' }>;
+  source: 'local' | 'remote' | 'history';
+  messageTimeIso?: string | null;
+  nowMs?: number;
+  ttlMs?: number;
+}): {
+  participants: WatchParticipant[];
+  lastEventTsByHandle: Record<string, number>;
+  applied: boolean;
 } {
-  const nowMs = options.nowMs ?? Date.now();
-  const ttlMs = options.ttlMs ?? WATCH_PARTICIPANT_TTL_MS;
+  const {
+    existing,
+    lastEventTsByHandle,
+    event,
+    source,
+    messageTimeIso,
+    nowMs = Date.now(),
+    ttlMs = WATCH_PARTICIPANT_TTL_MS,
+  } = params;
+
   const participant = event.participant;
-  const handle = String(participant?.handle || '').trim();
-  const key = handle.toLowerCase();
+  const rawHandle = (participant?.handle || '').trim();
+  if (!rawHandle) {
+    return { participants: existing, lastEventTsByHandle, applied: false };
+  }
+  const key = rawHandle.toLowerCase();
 
-  if (!key) {
-    const pruned = pruneStaleParticipants(currentList, nowMs, ttlMs);
-    return {
-      list: pruned,
-      lastTsByHandle,
-      changed: pruned !== currentList,
-    };
+  // Server message timestamp prevents clock skew between users from dropping valid joins/leaves.
+  const eventTs = resolvePresenceEventTimestamp(event.ts, messageTimeIso, nowMs);
+  const prevTs = lastEventTsByHandle[key];
+  if (typeof prevTs === 'number' && eventTs < prevTs) {
+    // Ignore older event so out-of-order history never resurrects a user who already left.
+    return { participants: existing, lastEventTsByHandle, applied: false };
   }
 
-  // Use server timestamp for history ordering & TTL so client clock skew cannot drop/resurrect viewers.
-  const orderTs = resolvePresenceEventTimestamp(event.ts, options.messageTimeIso, nowMs);
-  const prevOrderTs = lastTsByHandle[key];
-
-  // Ignore events strictly older than the latest state already processed for this handle.
-  if (typeof prevOrderTs === 'number' && orderTs < prevOrderTs) {
-    const pruned = pruneStaleParticipants(currentList, nowMs, ttlMs);
-    return {
-      list: pruned,
-      lastTsByHandle,
-      changed: pruned !== currentList,
-    };
-  }
-
-  const nextLastTs =
-    typeof prevOrderTs === 'number' && prevOrderTs === orderTs
-      ? lastTsByHandle
-      : { ...lastTsByHandle, [key]: orderTs };
-
-  const withoutTarget = currentList.filter(
+  const freshWithoutUser = existing.filter(
     (item) => item.handle.toLowerCase() !== key && nowMs - item.lastSeenAt < ttlMs
   );
 
-  // If leaving, remove immediately and record the leave timestamp so older joins don't resurrect them.
-  if (event.leaving) {
-    const changed =
-      withoutTarget.length !== currentList.length || nextLastTs !== lastTsByHandle;
-    return {
-      list: withoutTarget,
-      lastTsByHandle: nextLastTs,
-      changed,
-    };
-  }
-
-  // On live local/remote receipts, anchor TTL to receipt time so slight device clock skew doesn't hide active viewers.
-  const effectiveLastSeen =
-    options.source === 'history' ? Math.min(orderTs, nowMs) : nowMs;
-
-  if (options.source === 'history' && nowMs - effectiveLastSeen >= ttlMs) {
-    const changed =
-      withoutTarget.length !== currentList.length || nextLastTs !== lastTsByHandle;
-    return {
-      list: withoutTarget,
-      lastTsByHandle: nextLastTs,
-      changed,
-    };
-  }
-
-  const nextEntry: WatchParticipant = {
-    id: participant.id || handle,
-    name: participant.name || handle,
-    handle,
-    lastSeenAt: effectiveLastSeen,
+  const nextTimestamps: Record<string, number> = {
+    ...lastEventTsByHandle,
+    [key]: eventTs,
   };
+
+  if (event.leaving) {
+    return {
+      participants: freshWithoutUser,
+      lastEventTsByHandle: nextTimestamps,
+      applied: true,
+    };
+  }
+
+  // History entries keep their true event timestamp so stale sessions expire accurately.
+  if (source === 'history' && nowMs - eventTs >= ttlMs) {
+    return {
+      participants: freshWithoutUser,
+      lastEventTsByHandle: nextTimestamps,
+      applied: false,
+    };
+  }
+
+  // Anchor live local/remote presence receipts to local clock so minor clock skew won't expire them early.
+  const lastSeenAt = source === 'history' ? eventTs : nowMs;
 
   return {
-    list: [...withoutTarget, nextEntry],
-    lastTsByHandle: nextLastTs,
-    changed: true,
+    participants: [
+      ...freshWithoutUser,
+      {
+        id: participant.id || rawHandle,
+        name: participant.name || rawHandle,
+        handle: rawHandle,
+        lastSeenAt,
+      },
+    ],
+    lastEventTsByHandle: nextTimestamps,
+    applied: true,
   };
 }
+
+function getWatchChatAuthorKey(msg: WatchChatMessage): string {
+  return (msg.authorHandle || msg.authorId || '').trim().toLowerCase();
+}
+
+function watchChatContentMatches(a: WatchChatMessage, b: WatchChatMessage): boolean {
+  return (
+    getWatchChatAuthorKey(a) === getWatchChatAuthorKey(b) &&
+    (a.text || '').trim() === (b.text || '').trim() &&
+    (a.stickerUrl || '') === (b.stickerUrl || '') &&
+    (a.timestampTagSec ?? null) === (b.timestampTagSec ?? null)
+  );
+}
+
+/**
+ * Reconciles an incoming Watch Together chat message against the current room list
+ * so optimistic client messages are upgraded in-place by their echoed server message
+ * instead of rendering twice.
+ */
+export function reconcileWatchChatMessage(
+  existing: WatchChatMessage[],
+  incoming: WatchChatMessage,
+  options?: { replaceOptimisticId?: string; maxLength?: number }
+): WatchChatMessage[] {
+  const maxLength = options?.maxLength ?? 150;
+  const normalizedIncoming: WatchChatMessage = {
+    ...incoming,
+    deliveryStatus: incoming.deliveryStatus ?? 'sent',
+  };
+
+  // Exact ID already present (e.g. REST response arrived after WS echo, or repeat poll)
+  const existingByIdIdx = existing.findIndex((m) => m.id === normalizedIncoming.id);
+  if (existingByIdIdx >= 0) {
+    const prev = existing[existingByIdIdx];
+    const replaceId = options?.replaceOptimisticId;
+    // Remove the orphaned optimistic copy if both somehow exist
+    if (replaceId && replaceId !== normalizedIncoming.id) {
+      const cleaned = existing.filter((m) => m.id !== replaceId);
+      return cleaned.length === existing.length ? existing : cleaned;
+    }
+    if (prev.deliveryStatus === 'sending' && normalizedIncoming.deliveryStatus !== 'sending') {
+      const next = [...existing];
+      next[existingByIdIdx] = {
+        ...normalizedIncoming,
+        authorName:
+          normalizedIncoming.authorName === normalizedIncoming.authorHandle && prev.authorName
+            ? prev.authorName
+            : normalizedIncoming.authorName,
+      };
+      return next;
+    }
+    return existing;
+  }
+
+  // Explicit optimistic ID replacement (when REST POST returns canonical server message)
+  if (options?.replaceOptimisticId) {
+    const optIdx = existing.findIndex((m) => m.id === options.replaceOptimisticId);
+    if (optIdx >= 0) {
+      const prev = existing[optIdx];
+      const next = [...existing];
+      next[optIdx] = {
+        ...normalizedIncoming,
+        authorName:
+          normalizedIncoming.authorName === normalizedIncoming.authorHandle && prev.authorName
+            ? prev.authorName
+            : normalizedIncoming.authorName,
+      };
+      return next;
+    }
+  }
+
+  // Implicit optimistic match (when WS echo or poll arrives before REST POST resolves)
+  if (!normalizedIncoming.isSystem && normalizedIncoming.deliveryStatus !== 'sending') {
+    const optIdx = existing.findIndex(
+      (m) => m.deliveryStatus === 'sending' && watchChatContentMatches(m, normalizedIncoming)
+    );
+    if (optIdx >= 0) {
+      const prev = existing[optIdx];
+      const next = [...existing];
+      next[optIdx] = {
+        ...normalizedIncoming,
+        authorName:
+          normalizedIncoming.authorName === normalizedIncoming.authorHandle && prev.authorName
+            ? prev.authorName
+            : normalizedIncoming.authorName,
+      };
+      return next;
+    }
+  }
+
+  return [...existing.slice(-(maxLength - 1)), normalizedIncoming];
+}
+
+/**
+ * Resolves each maker's active watch party by looking up the most recently seen
+ * room presence across all parties, ensuring that when someone joins a new stream (e.g. "eee stream"),
+ * an older lingering presence in "Studio Lounge" never overrides their active room.
+ */
+export function resolveWatchActivityByHandle(params: {
+  parties: WatchParty[];
+  participantsByRoom: Record<string, WatchParticipant[]>;
+  activeWatchParty?: WatchParty | null;
+  currentUserHandle?: string;
+  isCurrentUserWatchingActiveParty?: boolean;
+}): Map<string, NonNullable<MakerProfile['watchActivity']>> {
+  const {
+    parties,
+    participantsByRoom,
+    activeWatchParty,
+    currentUserHandle,
+    isCurrentUserWatchingActiveParty,
+  } = params;
+
+  const byHandle = new Map<
+    string,
+    { activity: NonNullable<MakerProfile['watchActivity']>; lastSeenAt: number }
+  >();
+
+  const partiesByCode = new Map<string, WatchParty>();
+  for (const party of parties) {
+    if (!party.ended) {
+      partiesByCode.set(normalizeRoomCode(party.code), party);
+    }
+  }
+
+  const allRoomCodes = new Set<string>([
+    ...partiesByCode.keys(),
+    ...Object.keys(participantsByRoom),
+  ]);
+
+  for (const rawCode of allRoomCodes) {
+    const code = normalizeRoomCode(rawCode);
+    if (!code) continue;
+    const party = partiesByCode.get(code);
+    const currentItem = party
+      ? party.queue.find((q) => q.id === party.playback.currentItemId) ?? party.queue[0] ?? null
+      : null;
+    const roomParticipants = participantsByRoom[code] || [];
+    const partyTitle = party?.title || `Party #${code}`;
+
+    for (const participant of roomParticipants) {
+      const handle = (participant.handle || '').trim().toLowerCase();
+      if (!handle) continue;
+      const existing = byHandle.get(handle);
+      if (!existing || participant.lastSeenAt > existing.lastSeenAt) {
+        byHandle.set(handle, {
+          lastSeenAt: participant.lastSeenAt,
+          activity: {
+            partyCode: code,
+            partyTitle,
+            mediaTitle: currentItem?.title,
+            sourceType: currentItem?.sourceType,
+            thumbnailUrl: currentItem?.thumbnailUrl,
+            isPlaying: party ? Boolean(party.playback.isPlaying) : true,
+          },
+        });
+      }
+    }
+  }
+
+  // Ensure current user reflects active Watch Together room if currently viewing or popped out
+  if (isCurrentUserWatchingActiveParty && activeWatchParty && currentUserHandle) {
+    const handle = currentUserHandle.trim().toLowerCase();
+    if (handle) {
+      const currentItem =
+        activeWatchParty.queue.find((q) => q.id === activeWatchParty.playback.currentItemId) ??
+        activeWatchParty.queue[0] ??
+        null;
+      byHandle.set(handle, {
+        lastSeenAt: Date.now(),
+        activity: {
+          partyCode: normalizeRoomCode(activeWatchParty.code),
+          partyTitle: activeWatchParty.title,
+          mediaTitle: currentItem?.title,
+          sourceType: currentItem?.sourceType,
+          thumbnailUrl: currentItem?.thumbnailUrl,
+          isPlaying: Boolean(activeWatchParty.playback.isPlaying),
+        },
+      });
+    }
+  }
+
+  const result = new Map<string, NonNullable<MakerProfile['watchActivity']>>();
+  for (const [handle, record] of byHandle.entries()) {
+    result.set(handle, record.activity);
+  }
+  return result;
+}
+
 

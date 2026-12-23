@@ -8,6 +8,7 @@ import {
   filterStickers,
   formatTimecode,
   isPinSavedAnywhere,
+  resolveOnlineRailDisplay,
   splitOnlineAndOfflineMakers,
   togglePinSavedInBoard,
 } from './studioLogic';
@@ -152,3 +153,54 @@ test('STUDIO_STICKERS contains all 45 distinct stickers and filterStickers filte
   assert.ok(cozyOnly.length > 0);
   assert.ok(cozyOnly.every((s) => s.category === 'cozy'));
 });
+
+test('resolveOnlineRailDisplay orders mood, activity, and plain-text status cleanly', () => {
+  const base: MakerProfile = { ...sampleMakers.m1, statusText: 'online' };
+
+  // 1. Custom mood + listening -> mood with activity icon (icon rendered first in rail)
+  const moodAndSpotify = resolveOnlineRailDisplay({
+    ...base,
+    customMood: { text: 'late night vibes', updatedAt: 100 },
+    listeningActivity: { isPlaying: true, trackName: 'Midnight City', artistNames: 'M83' },
+  });
+  assert.equal(moodAndSpotify.mode, 'mood');
+  if (moodAndSpotify.mode === 'mood') {
+    assert.equal(moodAndSpotify.moodLabel, 'late night vibes');
+    assert.equal(moodAndSpotify.activityKind, 'spotify');
+  }
+
+  // 2. Activity with generic status -> activity only
+  const watchOnly = resolveOnlineRailDisplay({
+    ...base,
+    statusText: 'active now',
+    watchActivity: { partyCode: 'studio-lounge', partyTitle: 'Studio Lounge', isPlaying: false },
+  });
+  assert.equal(watchOnly.mode, 'activity');
+  if (watchOnly.mode === 'activity') {
+    assert.equal(watchOnly.activityKind, 'watch');
+    assert.equal(watchOnly.label, 'Studio Lounge');
+    assert.equal(watchOnly.trailingStatus, undefined);
+  }
+
+  // 3. Activity + plain text status -> status with activity
+  const watchWithStatus = resolveOnlineRailDisplay({
+    ...base,
+    statusText: 'eating ramen',
+    watchActivity: { partyCode: 'studio-lounge', partyTitle: 'Studio Lounge', isPlaying: true },
+  });
+  assert.equal(watchWithStatus.mode, 'activity');
+  if (watchWithStatus.mode === 'activity') {
+    assert.equal(watchWithStatus.activityKind, 'watch');
+    assert.equal(watchWithStatus.label, 'Studio Lounge');
+    assert.equal(watchWithStatus.trailingStatus, 'eating ramen');
+  }
+
+  // 4. Plain status only
+  const statusOnly = resolveOnlineRailDisplay({
+    ...base,
+    statusText: 'idle',
+    presenceState: 'idle',
+  });
+  assert.deepEqual(statusOnly, { mode: 'status', label: 'idle' });
+});
+

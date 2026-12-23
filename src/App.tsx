@@ -61,6 +61,7 @@ import {
   buildWatchRoomId,
   encodeWatchInvite,
   normalizeRoomCode,
+  resolveWatchActivityByHandle,
 } from './utils/watchParty';
 import {
   loadMoodStatuses,
@@ -1881,56 +1882,24 @@ export default function App() {
   );
 
   const makersWithWatchActivity = useMemo(() => {
-    const byHandle = new Map<string, NonNullable<MakerProfile['watchActivity']>>();
-
-    for (const party of watchParties.parties) {
-      if (party.ended) continue;
-      const code = normalizeRoomCode(party.code);
-      const currentItem =
-        party.queue.find((q) => q.id === party.playback.currentItemId) ??
-        party.queue[0] ??
-        null;
-      const roomParticipants = watchParties.participantsByRoom[code] || [];
-      for (const participant of roomParticipants) {
-        const key = participant.handle.toLowerCase();
-        byHandle.set(key, {
-          partyCode: code,
-          partyTitle: party.title,
-          mediaTitle: currentItem?.title,
-          sourceType: currentItem?.sourceType,
-          thumbnailUrl: currentItem?.thumbnailUrl,
-          isPlaying: Boolean(party.playback.isPlaying),
-        });
-      }
-    }
-
-    // Ensure current user reflects active Watch Together room or live pop-out immediately
-    if ((activeView === 'watch' || watchPopoutEligible) && activeWatchParty) {
-      const currentItem =
-        activeWatchParty.queue.find((q) => q.id === activeWatchParty.playback.currentItemId) ??
-        activeWatchParty.queue[0] ??
-        null;
-      byHandle.set(me.handle.toLowerCase(), {
-        partyCode: activeWatchParty.code,
-        partyTitle: activeWatchParty.title,
-        mediaTitle: currentItem?.title,
-        sourceType: currentItem?.sourceType,
-        thumbnailUrl: currentItem?.thumbnailUrl,
-        isPlaying: Boolean(activeWatchParty.playback.isPlaying),
-      });
-    }
+    const byHandle = resolveWatchActivityByHandle({
+      parties: watchParties.parties,
+      participantsByRoom: watchParties.participantsByRoom,
+      activeWatchParty,
+      currentUserHandle: me.handle,
+      isCurrentUserWatchingActiveParty: activeView === 'watch' || watchPopoutEligible,
+    });
 
     if (byHandle.size === 0) return enrichedMakers;
     return enrichedMakers.map((m) => {
       const watchActivity = byHandle.get(m.handle.toLowerCase());
-      return watchActivity
-        ? {
-            ...m,
-            online: true,
-            presenceState: m.presenceState === 'offline' ? 'online' : m.presenceState,
-            watchActivity,
-          }
-        : m;
+      if (!watchActivity) return m;
+      return {
+        ...m,
+        online: true,
+        presenceState: m.presenceState === 'offline' ? 'online' : m.presenceState,
+        watchActivity,
+      };
     });
   }, [
     enrichedMakers,

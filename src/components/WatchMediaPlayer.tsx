@@ -130,6 +130,7 @@ export function WatchMediaPlayer({
   const ytPlayerRef = useRef<YTPlayerInstance | null>(null);
   const ytReadyRef = useRef(false);
   const lastRemoteCommandRef = useRef<number>(0);
+  const ignoreAutoPlayUntilRef = useRef<number>(0);
 
   const playingRef = useRef(isPlaying);
   const itemRef = useRef(item);
@@ -303,6 +304,7 @@ export function WatchMediaPlayer({
             modestbranding: 1,
             playsinline: 1,
             controls: 1,
+            autoplay: 0,
             start: Math.floor(elapsedRef.current || 0),
           },
           events: {
@@ -322,12 +324,22 @@ export function WatchMediaPlayer({
                 onTitleRef.current?.(currentItemId, data.title);
               }
 
-              if (elapsedRef.current > 2) {
-                p.seekTo(elapsedRef.current, true);
-              }
               if (playingRef.current) {
+                ignoreAutoPlayUntilRef.current = 0;
                 lastRemoteCommandRef.current = Date.now();
+                if (elapsedRef.current > 2) {
+                  p.seekTo(elapsedRef.current, true);
+                }
                 p.playVideo();
+              } else {
+                // Prevent YouTube seekTo/ready buffering from auto-playing a paused watch party
+                ignoreAutoPlayUntilRef.current = Date.now() + 2500;
+                lastRemoteCommandRef.current = Date.now();
+                const currentPos = Number(p.getCurrentTime?.() || 0);
+                if (elapsedRef.current > 2 && Math.abs(currentPos - elapsedRef.current) > 2) {
+                  p.seekTo(elapsedRef.current, true);
+                }
+                p.pauseVideo();
               }
             },
             onStateChange: (ev) => {
@@ -337,6 +349,11 @@ export function WatchMediaPlayer({
               const pausedCode = YT.PlayerState?.PAUSED ?? 2;
 
               if (ev.data === playingCode) {
+                if (!playingRef.current && Date.now() < ignoreAutoPlayUntilRef.current) {
+                  lastRemoteCommandRef.current = Date.now();
+                  ev.target.pauseVideo();
+                  return;
+                }
                 setAutoplayBlocked(false);
                 const dur = Math.floor(ev.target.getDuration() || 0);
                 if (dur > 0) onDurationRef.current(currentItemId, dur);
@@ -344,11 +361,11 @@ export function WatchMediaPlayer({
                 if (data?.title && itemRef.current?.title.startsWith('YouTube · ')) {
                   onTitleRef.current?.(currentItemId, data.title);
                 }
-                if (Date.now() - lastRemoteCommandRef.current > 900 && !playingRef.current) {
+                if (Date.now() - lastRemoteCommandRef.current > 1500 && !playingRef.current) {
                   onUserToggleRef.current?.(true);
                 }
               } else if (ev.data === pausedCode) {
-                if (Date.now() - lastRemoteCommandRef.current > 900 && playingRef.current) {
+                if (Date.now() - lastRemoteCommandRef.current > 1500 && playingRef.current) {
                   onUserToggleRef.current?.(false);
                 }
               } else if (ev.data === endedCode) {
@@ -406,8 +423,10 @@ export function WatchMediaPlayer({
     try {
       lastRemoteCommandRef.current = Date.now();
       if (isPlaying) {
+        ignoreAutoPlayUntilRef.current = 0;
         ytPlayerRef.current.playVideo();
       } else {
+        ignoreAutoPlayUntilRef.current = Date.now() + 2500;
         ytPlayerRef.current.pauseVideo();
       }
     } catch {
@@ -435,7 +454,13 @@ export function WatchMediaPlayer({
     if (!ytReadyRef.current || !ytPlayerRef.current) return;
     try {
       lastRemoteCommandRef.current = Date.now();
+      if (!playingRef.current) {
+        ignoreAutoPlayUntilRef.current = Date.now() + 2500;
+      }
       ytPlayerRef.current.seekTo(Math.max(0, seekTargetSec), true);
+      if (!playingRef.current) {
+        ytPlayerRef.current.pauseVideo();
+      }
     } catch {
       // Ignore seek error
     }
@@ -473,7 +498,11 @@ export function WatchMediaPlayer({
     if (!vid) return;
     try {
       if (Math.abs(vid.currentTime - seekTargetSec) > 0.75) {
+        lastRemoteCommandRef.current = Date.now();
         vid.currentTime = Math.max(0, seekTargetSec);
+        if (!playingRef.current) {
+          vid.pause();
+        }
       }
     } catch {
       // Ignore seek before metadata ready
@@ -569,7 +598,11 @@ export function WatchMediaPlayer({
             onDurationRef.current(item.id, Math.floor(vid.duration));
           }
           if (elapsedRef.current > 1 && vid.duration > elapsedRef.current) {
+            lastRemoteCommandRef.current = Date.now();
             vid.currentTime = elapsedRef.current;
+          }
+          if (!playingRef.current) {
+            vid.pause();
           }
         }}
         onTimeUpdate={(e) => onTimeUpdateRef.current(e.currentTarget.currentTime)}

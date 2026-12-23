@@ -88,6 +88,13 @@ export function WatchMiniPlayer({
     if (!activeItem) return;
     const pb = party.playback;
     const stamp = `${party.code}|${pb.currentItemId}|${pb.isPlaying}|${pb.updatedAt}`;
+    if (lastPlaybackStampRef.current === '') {
+      lastPlaybackStampRef.current = stamp;
+      const target = computeSyncedElapsed(pb, effectiveDuration);
+      setElapsedSec(target);
+      setSeekTargetSec(target);
+      return;
+    }
     if (stamp === lastPlaybackStampRef.current) return;
     lastPlaybackStampRef.current = stamp;
     const target = computeSyncedElapsed(pb, effectiveDuration);

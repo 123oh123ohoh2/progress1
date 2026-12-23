@@ -1,7 +1,7 @@
 import { MessageSquare, Music, Tv, X } from 'lucide-react';
 import type { MakerProfile } from '../types/studio';
 import { formatInstagramLastActive } from '../utils/backendAdapter';
-import { splitOnlineAndOfflineMakers } from '../utils/studioLogic';
+import { resolveOnlineRailDisplay, splitOnlineAndOfflineMakers } from '../utils/studioLogic';
 import { MakerAvatar } from './MakerAvatar';
 import { SpotifyEqBars, SpotifyGlyph } from './SpotifyNowPlayingCard';
 import { DisplayBadgeIcon } from './UserBadges';
@@ -81,65 +81,7 @@ export function RightOnlineRail({
       <div className="flex-1 overflow-y-auto studio-scrollbar space-y-1">
         {online.map((maker) => {
           const isSelected = selectedMaker?.id === maker.id;
-          const statusLower = (maker.statusText ?? '').trim().toLowerCase();
-          const isIdle =
-            maker.presenceState === 'idle' ||
-            statusLower === 'idle' ||
-            statusLower === 'away';
-          const watch = maker.watchActivity;
-          const isWatching = Boolean(watch && watch.partyCode);
-          const isListening =
-            !isWatching &&
-            Boolean(maker.listeningActivity?.isPlaying && maker.listeningActivity.trackName);
-          const roblox = maker.robloxActivity;
-          const isRobloxActive =
-            !isWatching &&
-            !isListening &&
-            Boolean(roblox && (roblox.state === 'in_game' || roblox.state === 'in_studio'));
-          const robloxLabel = roblox?.gameName
-            ? roblox.gameName
-            : roblox?.state === 'in_studio'
-            ? 'Roblox Studio'
-            : 'Playing Roblox';
-          const fallbackStatus = isIdle
-            ? 'idle'
-            : !maker.statusText || statusLower === 'offline'
-            ? 'active now'
-            : maker.statusText;
-
-          const hasMood = Boolean(
-            maker.online &&
-              maker.customMood &&
-              (maker.customMood.text || maker.customMood.stickerUrl)
-          );
-          const moodLabel = maker.customMood?.text || 'Mood';
-
-          const activityInfo =
-            isWatching && watch
-              ? {
-                  kind: 'watch' as const,
-                  label: watch.partyTitle,
-                  tooltip: watch.mediaTitle
-                    ? `Watching "${watch.mediaTitle}" in ${watch.partyTitle}`
-                    : `In Watch Party: ${watch.partyTitle}`,
-                }
-              : isListening && maker.listeningActivity
-              ? {
-                  kind: 'spotify' as const,
-                  label: maker.listeningActivity.trackName,
-                  tooltip: `Listening to ${maker.listeningActivity.trackName}${
-                    maker.listeningActivity.artistNames
-                      ? ` by ${maker.listeningActivity.artistNames}`
-                      : ''
-                  } on Spotify`,
-                }
-              : isRobloxActive
-              ? {
-                  kind: 'roblox' as const,
-                  label: robloxLabel,
-                  tooltip: roblox?.inlineLabel || robloxLabel,
-                }
-              : null;
+          const display = resolveOnlineRailDisplay(maker);
 
           const renderActivityIcon = (kind: 'watch' | 'spotify' | 'roblox') => {
             if (kind === 'watch') {
@@ -180,56 +122,43 @@ export function RightOnlineRail({
                 }
               />
               <div className="min-w-0 flex-1">
-                <div className="text-xs font-medium truncate flex items-center gap-1.5">
-                  <span className="truncate">{maker.name}</span>
-                  {hasMood && isWatching && watch && (
-                    <span
-                      title={
-                        watch.mediaTitle
-                          ? `Watching "${watch.mediaTitle}" in ${watch.partyTitle}`
-                          : `In Watch Party: ${watch.partyTitle}`
-                      }
-                      className="inline-flex shrink-0"
-                    >
-                      <Tv size={11} style={{ color: 'var(--studio-accent)' }} />
-                    </span>
-                  )}
-                </div>
-                {hasMood && maker.customMood ? (
+                <div className="text-xs font-medium truncate">{maker.name}</div>
+                {display.mode === 'mood' ? (
                   <div
                     className="text-[11px] flex items-center gap-1 min-w-0"
                     style={{ color: 'var(--studio-ink)' }}
-                    title={
-                      activityInfo
-                        ? `${moodLabel} · ${activityInfo.tooltip}`
-                        : moodLabel
-                    }
+                    title={display.tooltip}
                   >
-                    {maker.customMood.stickerUrl && (
+                    {display.activityKind && renderActivityIcon(display.activityKind)}
+                    {display.stickerUrl && (
                       <img
-                        src={maker.customMood.stickerUrl}
+                        src={display.stickerUrl}
                         alt=""
                         referrerPolicy="no-referrer"
                         className="w-3.5 h-3.5 object-contain shrink-0"
                       />
                     )}
-                    <span className="truncate font-medium">{moodLabel}</span>
+                    <span className="truncate font-medium">{display.moodLabel}</span>
                   </div>
-                ) : activityInfo ? (
+                ) : display.mode === 'activity' ? (
                   <div
-                    className="text-[11px] truncate flex items-center gap-1.5"
+                    className="text-[11px] flex items-center gap-1 min-w-0"
                     style={{ color: 'var(--studio-ink-muted)' }}
-                    title={activityInfo.tooltip}
+                    title={display.tooltip}
                   >
-                    {renderActivityIcon(activityInfo.kind)}
-                    <span className="truncate">{activityInfo.label}</span>
+                    {renderActivityIcon(display.activityKind)}
+                    <span className="truncate">
+                      {display.trailingStatus
+                        ? `${display.trailingStatus} · ${display.label}`
+                        : display.label}
+                    </span>
                   </div>
                 ) : (
                   <div
                     className="text-[11px] truncate"
                     style={{ color: 'var(--studio-ink-muted)' }}
                   >
-                    {fallbackStatus}
+                    {display.label}
                   </div>
                 )}
               </div>

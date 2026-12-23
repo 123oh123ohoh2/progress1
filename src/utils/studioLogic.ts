@@ -174,3 +174,126 @@ export function splitOnlineAndOfflineMakers(makers: MakerProfile[]): {
 
   return { online, offline };
 }
+
+export type OnlineRailActivityKind = 'watch' | 'spotify' | 'roblox';
+
+export type OnlineRailDisplay =
+  | {
+      mode: 'mood';
+      moodLabel: string;
+      stickerUrl?: string;
+      activityKind?: OnlineRailActivityKind;
+      tooltip: string;
+    }
+  | {
+      mode: 'activity';
+      activityKind: OnlineRailActivityKind;
+      label: string;
+      trailingStatus?: string;
+      tooltip: string;
+    }
+  | {
+      mode: 'status';
+      label: string;
+    };
+
+export function resolveOnlineRailDisplay(maker: MakerProfile): OnlineRailDisplay {
+  const rawStatus = (maker.statusText ?? '').trim();
+  const statusLower = rawStatus.toLowerCase();
+  const isIdle =
+    maker.presenceState === 'idle' ||
+    statusLower === 'idle' ||
+    statusLower === 'away';
+  const isGenericStatus =
+    !rawStatus ||
+    statusLower === 'offline' ||
+    statusLower === 'online' ||
+    statusLower === 'active now' ||
+    statusLower === 'idle' ||
+    statusLower === 'away';
+  const customPlainStatus = isGenericStatus ? '' : rawStatus;
+  const fallbackStatus = isIdle ? 'idle' : customPlainStatus || 'active now';
+
+  const watch = maker.watchActivity;
+  const isWatching = Boolean(watch && watch.partyCode);
+  const isListening =
+    !isWatching &&
+    Boolean(maker.listeningActivity?.isPlaying && maker.listeningActivity.trackName);
+  const roblox = maker.robloxActivity;
+  const isRobloxActive =
+    !isWatching &&
+    !isListening &&
+    Boolean(roblox && (roblox.state === 'in_game' || roblox.state === 'in_studio'));
+
+  const activity =
+    isWatching && watch
+      ? {
+          kind: 'watch' as const,
+          label: watch.partyTitle,
+          tooltip: watch.mediaTitle
+            ? `Watching "${watch.mediaTitle}" in ${watch.partyTitle}`
+            : `In Watch Party: ${watch.partyTitle}`,
+        }
+      : isListening && maker.listeningActivity
+      ? {
+          kind: 'spotify' as const,
+          label: maker.listeningActivity.trackName,
+          tooltip: `Listening to ${maker.listeningActivity.trackName}${
+            maker.listeningActivity.artistNames
+              ? ` by ${maker.listeningActivity.artistNames}`
+              : ''
+          } on Spotify`,
+        }
+      : isRobloxActive
+      ? {
+          kind: 'roblox' as const,
+          label: roblox?.gameName
+            ? roblox.gameName
+            : roblox?.state === 'in_studio'
+            ? 'Roblox Studio'
+            : 'Playing Roblox',
+          tooltip:
+            roblox?.inlineLabel ||
+            (roblox?.gameName
+              ? roblox.gameName
+              : roblox?.state === 'in_studio'
+              ? 'Roblox Studio'
+              : 'Playing Roblox'),
+        }
+      : null;
+
+  const hasMood = Boolean(
+    maker.online &&
+      maker.customMood &&
+      (maker.customMood.text || maker.customMood.stickerUrl)
+  );
+
+  if (hasMood && maker.customMood) {
+    const moodLabel = maker.customMood.text || 'Mood';
+    return {
+      mode: 'mood',
+      moodLabel,
+      stickerUrl: maker.customMood.stickerUrl,
+      activityKind: activity?.kind,
+      tooltip: activity ? `${moodLabel} · ${activity.tooltip}` : moodLabel,
+    };
+  }
+
+  if (activity) {
+    return {
+      mode: 'activity',
+      activityKind: activity.kind,
+      label: activity.label,
+      trailingStatus: customPlainStatus || undefined,
+      tooltip: customPlainStatus
+        ? `${activity.tooltip} · ${customPlainStatus}`
+        : activity.tooltip,
+    };
+  }
+
+  return {
+    mode: 'status',
+    label: fallbackStatus,
+  };
+}
+

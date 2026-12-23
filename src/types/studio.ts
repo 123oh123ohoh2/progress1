@@ -389,6 +389,7 @@ export interface WatchChatMessage {
   stickerUrl?: string;
   isSystem?: boolean;
   timestampTagSec?: number;
+  deliveryStatus?: 'sending' | 'sent' | 'failed';
   createdAt: string;
 }
 

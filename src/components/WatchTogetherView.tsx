@@ -149,6 +149,7 @@ export function WatchTogetherView({
   const [titleOverrides, setTitleOverrides] = useState<Record<string, string>>({});
   const [localMuted, setLocalMuted] = useState(false);
   const [localVolume, setLocalVolume] = useState(0.85);
+  const [viewersOpen, setViewersOpen] = useState(false);
   const muted = mutedProp ?? localMuted;
   const volume = volumeProp ?? localVolume;
   const setMuted = (next: boolean | ((prev: boolean) => boolean)) => {
@@ -170,7 +171,6 @@ export function WatchTogetherView({
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [floating, setFloating] = useState<FloatingReaction[]>([]);
   const [copiedCode, setCopiedCode] = useState<string | null>(null);
-  const [viewersOpen, setViewersOpen] = useState(false);
 
   // Create & Join party state
   const [createOpen, setCreateOpen] = useState(false);
@@ -203,6 +203,13 @@ export function WatchTogetherView({
     if (!activeParty || !activeItem) return;
     const pb = activeParty.playback;
     const stamp = `${activeParty.code}|${pb.currentItemId}|${pb.isPlaying}|${pb.updatedAt}`;
+    if (lastPlaybackStampRef.current === '') {
+      lastPlaybackStampRef.current = stamp;
+      const target = computeSyncedElapsed(pb, effectiveDuration);
+      setElapsedSec(target);
+      setSeekTargetSec(target);
+      return;
+    }
     if (stamp === lastPlaybackStampRef.current) return;
     lastPlaybackStampRef.current = stamp;
     const target = computeSyncedElapsed(pb, effectiveDuration);
@@ -964,7 +971,8 @@ export function WatchTogetherView({
                     onClick={() => setViewersOpen((o) => !o)}
                     aria-expanded={viewersOpen}
                     aria-label={`${watcherAvatars.length} watching in room`}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-xs font-mono-tabular mr-0.5 cursor-pointer studio-smooth hover:opacity-90"
+                    title="View everyone in this room"
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-xs font-mono-tabular studio-smooth cursor-pointer"
                     style={{
                       borderColor: viewersOpen ? 'var(--studio-accent)' : 'var(--studio-border)',
                       color: viewersOpen ? 'var(--studio-accent)' : 'var(--studio-ink-muted)',
@@ -985,7 +993,10 @@ export function WatchTogetherView({
                       }}
                     >
                       <div className="flex items-center justify-between px-1">
-                        <span className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--studio-ink-muted)' }}>
+                        <span
+                          className="text-[11px] font-semibold uppercase tracking-wider"
+                          style={{ color: 'var(--studio-ink-muted)' }}
+                        >
                           In room · {watcherAvatars.length}
                         </span>
                         <button
@@ -994,33 +1005,32 @@ export function WatchTogetherView({
                           aria-label="Close viewers list"
                           className="p-0.5 rounded opacity-60 hover:opacity-100 cursor-pointer"
                         >
-                          <X size={12} />
+                          <X size={13} />
                         </button>
                       </div>
-                      <div className="max-h-52 overflow-y-auto studio-scrollbar space-y-1">
+                      <div className="max-h-56 overflow-y-auto studio-scrollbar space-y-1">
                         {watcherAvatars.map((w) => {
-                          const isRoomHost =
+                          const isMe = w.handle.toLowerCase() === currentUser.handle.toLowerCase();
+                          const isPartyHost =
                             w.handle.toLowerCase() === activeParty.hostHandle.toLowerCase();
-                          const isSelf =
-                            w.handle.toLowerCase() === currentUser.handle.toLowerCase();
                           return (
                             <div
                               key={w.handle}
                               className="flex items-center gap-2 px-1.5 py-1 rounded-lg"
                               style={{ backgroundColor: 'var(--studio-surface-muted)' }}
                             >
-                              <MakerAvatar maker={w} size="xs" showListeningRing={false} />
+                              <MakerAvatar maker={w} size="sm" showListeningRing={false} />
                               <div className="min-w-0 flex-1">
-                                <div className="text-xs font-medium truncate">
+                                <div className="text-xs font-semibold truncate">
                                   {w.name}
-                                  {isSelf ? ' (you)' : ''}
+                                  {isMe ? ' (you)' : ''}
                                 </div>
                                 <div
-                                  className="text-[10px] font-mono-tabular truncate"
+                                  className="text-[11px] font-mono-tabular truncate"
                                   style={{ color: 'var(--studio-ink-muted)' }}
                                 >
                                   @{w.handle}
-                                  {isRoomHost ? ' · Host' : ''}
+                                  {isPartyHost ? ' · Host' : ''}
                                 </div>
                               </div>
                             </div>
@@ -1287,7 +1297,9 @@ export function WatchTogetherView({
                     type="button"
                     onClick={() => setViewersOpen((o) => !o)}
                     aria-label={`View ${watcherAvatars.length} people in room`}
-                    className="flex items-center gap-2 text-xs cursor-pointer hover:opacity-90 studio-smooth"
+                    title="View everyone in this room"
+                    className="flex items-center gap-2 text-xs rounded-lg px-2 py-1 hover:opacity-90 studio-smooth cursor-pointer"
+                    style={{ backgroundColor: viewersOpen ? 'var(--studio-surface-muted)' : 'transparent' }}
                   >
                     <span style={{ color: 'var(--studio-ink-muted)' }}>
                       In room ({watcherAvatars.length}):
@@ -1304,7 +1316,6 @@ export function WatchTogetherView({
                           style={{
                             backgroundColor: 'var(--studio-surface-muted)',
                             borderColor: 'var(--studio-border)',
-                            color: 'var(--studio-ink)',
                           }}
                         >
                           +{watcherAvatars.length - 6}
