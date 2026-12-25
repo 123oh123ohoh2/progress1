@@ -15,18 +15,23 @@ import {
   Hash,
   ImagePlus,
   Loader2,
+  MicOff,
   Music,
   Reply,
   RotateCcw,
   Send,
   SmilePlus,
   Tv,
+  Volume2,
   X,
 } from 'lucide-react';
 import { uploadImageDataUrl } from '../services/progressApi';
 import { useChatAutoScroll } from '../hooks/useChatAutoScroll';
 import { formatClockTime, getActiveMentionQuery } from '../utils/backendAdapter';
+import { VOICE_CHANNELS, normalizeCallHandle } from '../utils/callProtocol';
 import type {
+  ActiveCallState,
+  CallParticipant,
   ChannelMessage,
   ChatChannel,
   ChatReplyRef,
@@ -37,6 +42,7 @@ import type {
   WatchInviteData,
   WatchParty,
 } from '../types/studio';
+import { CallStageView } from './CallStageView';
 import { ChatGamePickerPopover, SoloGameModal } from './ChatGamesModal';
 import {
   ChatGameCard,
@@ -79,6 +85,26 @@ interface ChannelsViewProps {
   onJoinWatchParty?: (partyCode: string) => void;
   onOpenWatchTogether?: () => void;
   onToast?: (msg: string) => void;
+  currentUser?: MakerProfile;
+  activeCall?: ActiveCallState | null;
+  callParticipantsById?: Record<string, CallParticipant[]>;
+  callLocalStream?: MediaStream | null;
+  callScreenStream?: MediaStream | null;
+  callRemoteStreamsByHandle?: Record<string, MediaStream>;
+  callRemoteScreenStreamsByHandle?: Record<string, MediaStream>;
+  callSpeakingByHandle?: Record<string, boolean>;
+  callDurationSec?: number;
+  callVolume?: number;
+  onChangeCallVolume?: (volume: number) => void;
+  selectedVoiceChannelId?: string | null;
+  onSelectVoiceChannel?: (channelId: string | null) => void;
+  onJoinVoiceChannel?: (channelId: string) => void;
+  onToggleCallMute?: () => void;
+  onToggleCallDeafen?: () => void;
+  onToggleCallCamera?: () => void;
+  onToggleCallScreenShare?: () => void;
+  onExpandCall?: () => void;
+  onLeaveCall?: () => void;
 }
 
 export function ChannelsView({
@@ -100,8 +126,35 @@ export function ChannelsView({
   onJoinWatchParty,
   onOpenWatchTogether,
   onToast,
+  currentUser,
+  activeCall = null,
+  callParticipantsById = {},
+  callLocalStream = null,
+  callScreenStream = null,
+  callRemoteStreamsByHandle = {},
+  callRemoteScreenStreamsByHandle = {},
+  callSpeakingByHandle = {},
+  callDurationSec = 0,
+  callVolume = 1,
+  onChangeCallVolume,
+  selectedVoiceChannelId = null,
+  onSelectVoiceChannel,
+  onJoinVoiceChannel,
+  onToggleCallMute,
+  onToggleCallDeafen,
+  onToggleCallCamera,
+  onToggleCallScreenShare,
+  onExpandCall,
+  onLeaveCall,
 }: ChannelsViewProps) {
   const [activeChannelId, setActiveChannelId] = useState(channels[0]?.id ?? 'global');
+  const [localVoiceChannelId, setLocalVoiceChannelId] = useState<string | null>(null);
+  const viewingVoiceId =
+    onSelectVoiceChannel !== undefined ? selectedVoiceChannelId : localVoiceChannelId;
+  const setViewingVoiceId = (id: string | null) => {
+    if (onSelectVoiceChannel) onSelectVoiceChannel(id);
+    else setLocalVoiceChannelId(id);
+  };
   const [draft, setDraft] = useState('');
   const [codeDraft, setCodeDraft] = useState('');
   const [showCodeInput, setShowCodeInput] = useState(false);
@@ -388,15 +441,22 @@ export function ChannelsView({
           Channels
         </div>
         {channels.map((ch) => {
-          const active = ch.id === activeChannel.id;
+          const active = !viewingVoiceId && ch.id === activeChannel.id;
           return (
             <button
               key={ch.id}
               type="button"
-              onClick={() => handleSelect(ch.id)}
-              className="w-full px-3 py-2 rounded-xl text-left text-sm flex items-center justify-between gap-2 studio-smooth cursor-pointer"
+              onClick={() => {
+                setViewingVoiceId(null);
+                handleSelect(ch.id);
+              }}
+              className="w-full px-3 py-2 rounded-xl border border-b-[2px] text-left text-sm flex items-center justify-between gap-2 transition-[transform,background-color,border-color] duration-100 active:translate-y-[1px] cursor-pointer"
               style={{
                 backgroundColor: active ? 'var(--studio-surface)' : 'transparent',
+                borderColor: active ? 'var(--studio-border)' : 'transparent',
+                borderBottomColor: active
+                  ? 'color-mix(in srgb, var(--studio-ink) 16%, var(--studio-border))'
+                  : 'transparent',
                 color: active ? 'var(--studio-ink)' : 'var(--studio-ink-muted)',
                 fontWeight: active ? 600 : 500,
               }}
@@ -419,9 +479,229 @@ export function ChannelsView({
             </button>
           );
         })}
+
+        {/* Voice Channels */}
+        <div
+          className="pt-3 mt-2 border-t px-2.5 py-1.5 text-xs font-medium"
+          style={{
+            borderColor: 'var(--studio-border)',
+            color: 'var(--studio-ink-muted)',
+          }}
+        >
+          Voice channels
+        </div>
+        {VOICE_CHANNELS.map((vc) => {
+          const roomMembers = callParticipantsById[vc.id] || [];
+          const isJoined = activeCall?.callId === vc.id;
+          const isViewing = viewingVoiceId === vc.id;
+          return (
+            <div key={vc.id} className="space-y-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setViewingVoiceId(vc.id);
+                  if (!isJoined) {
+                    onJoinVoiceChannel?.(vc.id);
+                  }
+                }}
+                className="w-full px-3 py-2 rounded-xl border border-b-[2px] text-left text-sm flex items-center justify-between gap-2 transition-[transform,background-color,border-color] duration-100 active:translate-y-[1px] cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2"
+                style={{
+                  backgroundColor: isViewing
+                    ? 'var(--studio-surface)'
+                    : isJoined
+                    ? 'color-mix(in srgb, var(--studio-online) 11%, transparent)'
+                    : 'transparent',
+                  borderColor: isViewing
+                    ? 'var(--studio-border)'
+                    : isJoined
+                    ? 'color-mix(in srgb, var(--studio-online) 28%, transparent)'
+                    : 'transparent',
+                  borderBottomColor: isViewing
+                    ? 'color-mix(in srgb, var(--studio-ink) 16%, var(--studio-border))'
+                    : isJoined
+                    ? 'color-mix(in srgb, var(--studio-online) 40%, transparent)'
+                    : 'transparent',
+                  color: isJoined
+                    ? 'var(--studio-online)'
+                    : isViewing
+                    ? 'var(--studio-ink)'
+                    : 'var(--studio-ink-muted)',
+                  fontWeight: isViewing || isJoined ? 600 : 500,
+                  outlineColor: 'var(--studio-accent)',
+                }}
+              >
+                <span className="inline-flex items-center gap-2 min-w-0 truncate">
+                  <Volume2 size={14} className="shrink-0 opacity-80" />
+                  <span className="truncate">{vc.name}</span>
+                </span>
+                {roomMembers.length > 0 && (
+                  <span className="font-mono-tabular text-[11px] opacity-75 shrink-0">
+                    {roomMembers.length}
+                  </span>
+                )}
+              </button>
+
+              {roomMembers.length > 0 && (
+                <div className="pl-7 pr-2 pb-1 space-y-1">
+                  {roomMembers.map((member) => {
+                    const handleKey = normalizeCallHandle(member.handle);
+                    const isSpeaking = Boolean(callSpeakingByHandle[handleKey] && !member.muted);
+                    const maker =
+                      makersById[member.id] ||
+                      Object.values(makersById).find(
+                        (m) => normalizeCallHandle(m.handle) === handleKey
+                      );
+                    return (
+                      <div
+                        key={handleKey}
+                        className="flex items-center justify-between gap-2 text-xs py-0.5"
+                      >
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <div
+                            className="rounded-full p-[1.5px] shrink-0 transition-[background-color] duration-150"
+                            style={{
+                              backgroundColor: isSpeaking ? 'var(--studio-online)' : 'transparent',
+                            }}
+                          >
+                            <MakerAvatar
+                              maker={
+                                maker ?? {
+                                  id: member.id,
+                                  name: member.name,
+                                  handle: member.handle,
+                                  avatarColor: '#666159',
+                                  avatarInitials: member.name.slice(0, 2).toUpperCase(),
+                                  role: '',
+                                  bio: '',
+                                  streakDays: 0,
+                                  online: true,
+                                  statusText: '',
+                                  following: false,
+                                }
+                              }
+                              size="xs"
+                              showListeningRing={false}
+                            />
+                          </div>
+                          <span
+                            className="truncate"
+                            style={{
+                              color: isSpeaking ? 'var(--studio-ink)' : 'var(--studio-ink-muted)',
+                            }}
+                          >
+                            {member.name}
+                          </span>
+                        </div>
+                        {member.muted && <MicOff size={10} className="opacity-60 shrink-0" />}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })}
       </aside>
 
-      {/* Active Channel Stream */}
+      {/* Active Channel Stream or Voice Channel Stage */}
+      {viewingVoiceId ? (() => {
+        const vcDef = VOICE_CHANNELS.find((v) => v.id === viewingVoiceId);
+        const members = vcDef ? callParticipantsById[vcDef.id] || [] : [];
+        if (vcDef && activeCall?.callId === vcDef.id) {
+          return (
+            <div className="md:col-span-8 lg:col-span-9 flex flex-col min-w-0 min-h-0 h-full overflow-hidden">
+              <CallStageView
+                call={activeCall}
+                participants={members}
+                currentUser={
+                  currentUser ?? {
+                    id: currentUserId || 'me',
+                    name: 'You',
+                    handle: currentUserId || 'me',
+                    avatarColor: '#3b82f6',
+                    avatarInitials: 'ME',
+                    role: '',
+                    bio: '',
+                    streakDays: 0,
+                    online: true,
+                    statusText: '',
+                    following: false,
+                  }
+                }
+                makersById={makersById}
+                localStream={callLocalStream}
+                screenStream={callScreenStream}
+                remoteStreamsByHandle={callRemoteStreamsByHandle}
+                remoteScreenStreamsByHandle={callRemoteScreenStreamsByHandle}
+                speakingByHandle={callSpeakingByHandle}
+                callDurationSec={callDurationSec}
+                callVolume={callVolume}
+                onChangeCallVolume={onChangeCallVolume}
+                variant="voice-panel"
+                onToggleMute={() => onToggleCallMute?.()}
+                onToggleDeafen={() => onToggleCallDeafen?.()}
+                onToggleCamera={() => onToggleCallCamera?.()}
+                onToggleScreenShare={() => onToggleCallScreenShare?.()}
+                onToggleExpand={() => onExpandCall?.()}
+                onLeave={() => {
+                  onLeaveCall?.();
+                  setViewingVoiceId(null);
+                }}
+              />
+            </div>
+          );
+        }
+        return (
+          <div
+            className="md:col-span-8 lg:col-span-9 flex flex-col items-center justify-center p-10 text-center"
+            style={{
+              backgroundColor: 'var(--studio-bg)',
+              color: 'var(--studio-ink)',
+            }}
+          >
+            <div
+              className="w-14 h-14 rounded-2xl border flex items-center justify-center mb-5"
+              style={{
+                backgroundColor: 'var(--studio-surface)',
+                borderColor: 'var(--studio-border)',
+                color: 'var(--studio-online)',
+              }}
+            >
+              <Volume2 size={24} />
+            </div>
+            <h2 className="font-serif-editorial italic text-2xl font-semibold">
+              {vcDef?.name || 'Voice Channel'}
+            </h2>
+            <p
+              className="text-sm mt-1.5 max-w-xs"
+              style={{ color: 'var(--studio-ink-muted)' }}
+            >
+              {vcDef?.topic}
+            </p>
+            <div
+              className="text-xs font-mono-tabular mt-2"
+              style={{ color: 'var(--studio-ink-muted)' }}
+            >
+              {members.length === 0 ? 'Empty right now' : `${members.length} inside`} ·{' '}
+              {members.some((m) => m.screenSharing)
+                ? 'Screen sharing live'
+                : 'Voice, video & screen sharing'}
+            </div>
+            <button
+              type="button"
+              onClick={() => vcDef && onJoinVoiceChannel?.(vcDef.id)}
+              className="mt-6 px-6 py-2.5 rounded-2xl border border-b-[3px] text-white text-sm font-semibold cursor-pointer transition-[transform,opacity] duration-100 hover:opacity-92 active:translate-y-[1px] active:border-b whitespace-nowrap focus-visible:outline-2 focus-visible:outline-offset-2"
+              style={{
+                backgroundColor: 'var(--studio-online)',
+                borderColor: 'color-mix(in srgb, var(--studio-online) 76%, black)',
+                outlineColor: 'var(--studio-online)',
+              }}
+            >
+              Join Voice
+            </button>
+          </div>
+        );
+      })() : (
       <div
         className="md:col-span-8 lg:col-span-9 flex flex-col min-w-0 max-w-full min-h-0 h-full overflow-hidden relative"
         onDragOver={(e) => {
@@ -944,16 +1224,17 @@ export function ChannelsView({
                 onPaste={handlePaste}
                 placeholder={`Message #${activeChannel.slug} (/song, /watch, /game, @mention)...`}
                 aria-label={`Message #${activeChannel.slug}`}
-                className="flex-1 min-w-0 px-3.5 py-2.5 rounded-xl border text-sm bg-transparent focus:outline-none"
+                className="flex-1 min-w-0 px-3.5 py-2.5 rounded-2xl border border-b-[2px] text-sm bg-transparent focus:outline-none focus:border-[var(--studio-accent)] transition-colors"
                 style={{ borderColor: 'var(--studio-border)' }}
               />
               <button
                 type="submit"
                 disabled={uploadingImage || (!draft.trim() && !selectedSticker && !stagedImageUrl)}
                 aria-label="Send channel message"
-                className="px-3.5 sm:px-4 py-2.5 rounded-xl text-xs font-semibold inline-flex items-center gap-1.5 studio-smooth cursor-pointer disabled:opacity-40 shrink-0"
+                className="px-4 py-2.5 rounded-2xl border border-b-[2px] text-xs font-semibold inline-flex items-center gap-1.5 transition-[transform,opacity] duration-100 cursor-pointer active:translate-y-[1px] active:border-b disabled:opacity-40 disabled:active:translate-y-0 shrink-0"
                 style={{
                   backgroundColor: 'var(--studio-accent)',
+                  borderColor: 'color-mix(in srgb, var(--studio-accent) 74%, black)',
                   color: 'var(--studio-accent-ink)',
                 }}
               >
@@ -969,7 +1250,7 @@ export function ChannelsView({
                   onClick={() => fileInputRef.current?.click()}
                   aria-label="Attach image"
                   title="Attach image"
-                  className="p-2 rounded-xl border studio-smooth cursor-pointer shrink-0"
+                  className="p-2 rounded-xl border border-b-[2px] transition-[transform,background-color] duration-100 active:translate-y-[1px] active:border-b cursor-pointer shrink-0"
                   style={{
                     borderColor: 'var(--studio-border)',
                     backgroundColor: stagedImageUrl ? 'var(--studio-surface-muted)' : 'transparent',
@@ -987,7 +1268,7 @@ export function ChannelsView({
                   }}
                   aria-label="Search Spotify song"
                   title="Share Spotify song (/song)"
-                  className="p-2 rounded-xl border studio-smooth cursor-pointer shrink-0"
+                  className="p-2 rounded-xl border border-b-[2px] transition-[transform,background-color] duration-100 active:translate-y-[1px] active:border-b cursor-pointer shrink-0"
                   style={{
                     borderColor: 'var(--studio-border)',
                     backgroundColor: songSearchOpen ? 'var(--studio-surface-muted)' : 'transparent',
@@ -1004,7 +1285,7 @@ export function ChannelsView({
                   }}
                   aria-label="Open chat mini-games"
                   title="Mini-games (/game)"
-                  className="p-2 rounded-xl border studio-smooth cursor-pointer shrink-0"
+                  className="p-2 rounded-xl border border-b-[2px] transition-[transform,background-color] duration-100 active:translate-y-[1px] active:border-b cursor-pointer shrink-0"
                   style={{
                     borderColor: 'var(--studio-border)',
                     backgroundColor: gamePickerOpen ? 'var(--studio-surface-muted)' : 'transparent',
@@ -1022,7 +1303,7 @@ export function ChannelsView({
                   }}
                   aria-label="Open channel sticker picker"
                   title="Cat stickers"
-                  className="p-2 rounded-xl border studio-smooth cursor-pointer shrink-0"
+                  className="p-2 rounded-xl border border-b-[2px] transition-[transform,background-color] duration-100 active:translate-y-[1px] active:border-b cursor-pointer shrink-0"
                   style={{
                     borderColor: 'var(--studio-border)',
                     backgroundColor: pickerOpen ? 'var(--studio-surface-muted)' : 'transparent',
@@ -1040,7 +1321,7 @@ export function ChannelsView({
                   }}
                   aria-label="Share Watch Party invite"
                   title="Share Watch Party invite (/watch)"
-                  className="p-2 rounded-xl border studio-smooth cursor-pointer shrink-0"
+                  className="p-2 rounded-xl border border-b-[2px] transition-[transform,background-color] duration-100 active:translate-y-[1px] active:border-b cursor-pointer shrink-0"
                   style={{
                     borderColor: 'var(--studio-border)',
                     backgroundColor: watchInviteOpen ? 'var(--studio-surface-muted)' : 'transparent',
@@ -1053,7 +1334,7 @@ export function ChannelsView({
                   onClick={() => setShowCodeInput((v) => !v)}
                   aria-label="Toggle code snippet input"
                   title="Code snippet"
-                  className="px-2.5 py-1.5 rounded-xl border text-xs font-mono-tabular studio-smooth cursor-pointer shrink-0"
+                  className="px-2.5 py-1.5 rounded-xl border border-b-[2px] text-xs font-mono-tabular transition-[transform,background-color] duration-100 active:translate-y-[1px] active:border-b cursor-pointer shrink-0"
                   style={{
                     borderColor: 'var(--studio-border)',
                     backgroundColor: showCodeInput ? 'var(--studio-surface-muted)' : 'transparent',
@@ -1073,6 +1354,7 @@ export function ChannelsView({
           </div>
         </form>
       </div>
+      )}
 
       <SoloGameModal gameId={activeSoloGame} onClose={() => setActiveSoloGame(null)} />
       <ChatImageLightbox imageUrl={lightboxUrl} onClose={() => setLightboxUrl(null)} />

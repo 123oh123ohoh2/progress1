@@ -3,7 +3,7 @@ import type { MakerProfile } from '../types/studio';
 
 interface MakerAvatarProps {
   maker?: Partial<MakerProfile>;
-  size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl';
+  size?: 'xs' | 'sm' | 'md' | 'lg' | 'inbox' | 'story' | 'xl';
   showOnlineDot?: boolean;
   showOfflineDot?: boolean;
   framed?: boolean;
@@ -14,11 +14,13 @@ interface MakerAvatarProps {
 }
 
 const SIZE_CLASSES: Record<NonNullable<MakerAvatarProps['size']>, string> = {
-  xs: 'w-5 h-5 text-[9px]',
-  sm: 'w-7 h-7 text-[10px]',
-  md: 'w-8 h-8 text-xs',
-  lg: 'w-9 h-9 text-xs',
-  xl: 'w-20 h-20 text-xl',
+  xs: 'w-5 h-5 aspect-square shrink-0 text-[9px]',
+  sm: 'w-7 h-7 aspect-square shrink-0 text-[10px]',
+  md: 'w-8 h-8 aspect-square shrink-0 text-xs',
+  lg: 'w-9 h-9 aspect-square shrink-0 text-xs',
+  inbox: 'w-12 h-12 aspect-square shrink-0 text-sm',
+  story: 'w-20 h-20 aspect-square shrink-0 text-xl',
+  xl: 'w-20 h-20 aspect-square shrink-0 text-xl',
 };
 
 const DOT_CLASSES: Record<NonNullable<MakerAvatarProps['size']>, string> = {
@@ -26,6 +28,8 @@ const DOT_CLASSES: Record<NonNullable<MakerAvatarProps['size']>, string> = {
   sm: 'w-2.5 h-2.5 border-2 -bottom-0.5 -right-0.5',
   md: 'w-2.5 h-2.5 border-2 -bottom-0.5 -right-0.5',
   lg: 'w-3 h-3 border-2 -bottom-0.5 -right-0.5',
+  inbox: 'w-3.5 h-3.5 border-[2.5px] bottom-0 right-0',
+  story: 'w-6 h-6 border-[3px] bottom-0.5 right-0.5',
   xl: 'w-4 h-4 border-[3px] bottom-1 right-1',
 };
 
@@ -34,6 +38,8 @@ const LISTEN_WAVE_POSITIONS: Record<NonNullable<MakerAvatarProps['size']>, strin
   sm: '-bottom-0.5 -right-0.5',
   md: '-bottom-0.5 -right-0.5',
   lg: '-bottom-0.5 -right-0.5',
+  inbox: 'bottom-0 right-0',
+  story: 'bottom-0.5 right-0.5',
   xl: 'bottom-0.5 right-0.5',
 };
 
@@ -42,6 +48,8 @@ const LISTEN_ICON_SIZES: Record<NonNullable<MakerAvatarProps['size']>, number> =
   sm: 14,
   md: 15,
   lg: 16,
+  inbox: 18,
+  story: 24,
   xl: 24,
 };
 
@@ -207,7 +215,7 @@ export function MakerAvatar({
     : 'Offline';
 
   return (
-    <span className={`relative inline-flex shrink-0 ${className}`}>
+    <span className={`relative inline-flex items-center justify-center shrink-0 aspect-square leading-none ${className}`}>
       {avatarNode}
 
       {shouldRenderDot &&

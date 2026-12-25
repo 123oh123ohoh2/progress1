@@ -3,15 +3,26 @@ import {
   Bookmark,
   Compass,
   Hash,
+  HeadphoneOff,
+  Headphones,
   LogIn,
   MessageSquare,
+  Mic,
+  MicOff,
+  MonitorOff,
+  MonitorUp,
+  PhoneOff,
   Plus,
+  Signal,
   SlidersHorizontal,
   SmilePlus,
   Tv,
+  Video,
+  VideoOff,
   X,
 } from 'lucide-react';
-import type { MakerProfile, StudioView } from '../types/studio';
+import type { ActiveCallState, MakerProfile, StudioView } from '../types/studio';
+import { formatCallDuration } from '../utils/callProtocol';
 import { MakerAvatar } from './MakerAvatar';
 import { ProgressLogo } from './ProgressLogo';
 import { DisplayBadgeIcon } from './UserBadges';
@@ -34,6 +45,14 @@ interface LeftSidebarProps {
   onExitDemo?: () => void;
   onOpenMoodPicker?: () => void;
   onClearMood?: () => void;
+  activeCall?: ActiveCallState | null;
+  callDurationSec?: number;
+  onToggleCallMute?: () => void;
+  onToggleCallDeafen?: () => void;
+  onToggleCallCamera?: () => void;
+  onToggleCallScreenShare?: () => void;
+  onLeaveCall?: () => void;
+  onOpenActiveCall?: () => void;
 }
 
 export function LeftSidebar({
@@ -54,6 +73,14 @@ export function LeftSidebar({
   onExitDemo,
   onOpenMoodPicker,
   onClearMood,
+  activeCall = null,
+  callDurationSec = 0,
+  onToggleCallMute,
+  onToggleCallDeafen,
+  onToggleCallCamera,
+  onToggleCallScreenShare,
+  onLeaveCall,
+  onOpenActiveCall,
 }: LeftSidebarProps) {
   const navItems: {
     id: StudioView;
@@ -167,8 +194,155 @@ export function LeftSidebar({
         </div>
       </nav>
 
+      {/* Docked Active Call Bar — theme-native Monkeytype + Discord utility */}
+      {activeCall && (
+        <div
+          data-testid="sidebar-voice-bar"
+          className="mt-3 p-3 rounded-2xl border space-y-2.5"
+          style={{
+            backgroundColor: 'var(--studio-surface-muted)',
+            borderColor: 'var(--studio-border)',
+            color: 'var(--studio-ink)',
+          }}
+        >
+          <div className="flex items-start justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                onOpenActiveCall?.();
+                onCloseMobile();
+              }}
+              className="min-w-0 flex-1 text-left cursor-pointer hover:opacity-80 studio-smooth focus-visible:outline-2 focus-visible:outline-offset-2 rounded-lg"
+              style={{ outlineColor: 'var(--studio-accent)' }}
+            >
+              <div className="flex items-center gap-1.5 text-xs font-semibold">
+                <Signal
+                  size={13}
+                  className="shrink-0"
+                  style={{
+                    color:
+                      activeCall.status === 'connected'
+                        ? 'var(--studio-online)'
+                        : 'var(--studio-ink-muted)',
+                  }}
+                />
+                <span
+                  style={{
+                    color:
+                      activeCall.status === 'connected'
+                        ? 'var(--studio-online)'
+                        : 'var(--studio-ink)',
+                  }}
+                >
+                  {activeCall.status === 'connected'
+                    ? 'Connected'
+                    : activeCall.status === 'calling'
+                    ? 'Calling…'
+                    : 'Connecting…'}
+                </span>
+              </div>
+              <div
+                className="text-[11px] truncate mt-0.5 font-mono-tabular"
+                style={{ color: 'var(--studio-ink-muted)' }}
+              >
+                {activeCall.label}
+                {activeCall.status === 'connected'
+                  ? ` · ${formatCallDuration(callDurationSec)}`
+                  : ''}
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={onLeaveCall}
+              aria-label="Disconnect from call"
+              title="Disconnect"
+              className="w-7 h-7 rounded-full flex items-center justify-center bg-[#cf3a3e] hover:bg-[#b52f33] text-white cursor-pointer studio-smooth shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2"
+              style={{ outlineColor: '#cf3a3e' }}
+            >
+              <PhoneOff size={12} />
+            </button>
+          </div>
+
+          <div className="grid grid-cols-4 gap-1.5">
+            <button
+              type="button"
+              onClick={onToggleCallMute}
+              aria-pressed={activeCall.muted}
+              aria-label={activeCall.muted ? 'Unmute call mic' : 'Mute call mic'}
+              title={activeCall.muted ? 'Unmute' : 'Mute'}
+              className="h-8 rounded-xl border flex items-center justify-center cursor-pointer studio-smooth hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-2"
+              style={{
+                backgroundColor: activeCall.muted ? 'var(--studio-ink)' : 'var(--studio-surface)',
+                borderColor: activeCall.muted ? 'var(--studio-ink)' : 'var(--studio-border)',
+                color: activeCall.muted ? 'var(--studio-surface)' : 'var(--studio-ink)',
+                outlineColor: 'var(--studio-accent)',
+              }}
+            >
+              {activeCall.muted ? <MicOff size={13} /> : <Mic size={13} />}
+            </button>
+            <button
+              type="button"
+              onClick={onToggleCallDeafen}
+              aria-pressed={activeCall.deafened}
+              aria-label={activeCall.deafened ? 'Undeafen call audio' : 'Deafen call audio'}
+              title={activeCall.deafened ? 'Undeafen' : 'Deafen'}
+              className="h-8 rounded-xl border flex items-center justify-center cursor-pointer studio-smooth hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-2"
+              style={{
+                backgroundColor: activeCall.deafened ? 'var(--studio-ink)' : 'var(--studio-surface)',
+                borderColor: activeCall.deafened ? 'var(--studio-ink)' : 'var(--studio-border)',
+                color: activeCall.deafened ? 'var(--studio-surface)' : 'var(--studio-ink)',
+                outlineColor: 'var(--studio-accent)',
+              }}
+            >
+              {activeCall.deafened ? <HeadphoneOff size={13} /> : <Headphones size={13} />}
+            </button>
+            <button
+              type="button"
+              onClick={onToggleCallCamera}
+              aria-pressed={activeCall.videoEnabled}
+              aria-label={activeCall.videoEnabled ? 'Stop camera' : 'Start camera'}
+              title={activeCall.videoEnabled ? 'Stop video' : 'Start video'}
+              className="h-8 rounded-xl border flex items-center justify-center cursor-pointer studio-smooth hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-2"
+              style={{
+                backgroundColor: activeCall.videoEnabled
+                  ? 'var(--studio-online)'
+                  : 'var(--studio-surface)',
+                borderColor: activeCall.videoEnabled
+                  ? 'var(--studio-online)'
+                  : 'var(--studio-border)',
+                color: activeCall.videoEnabled ? '#ffffff' : 'var(--studio-ink)',
+                outlineColor: 'var(--studio-accent)',
+              }}
+            >
+              {activeCall.videoEnabled ? <Video size={13} /> : <VideoOff size={13} />}
+            </button>
+            <button
+              type="button"
+              onClick={onToggleCallScreenShare}
+              aria-pressed={activeCall.screenSharing}
+              aria-label={activeCall.screenSharing ? 'Stop sharing screen' : 'Share screen'}
+              title={activeCall.screenSharing ? 'Stop sharing screen' : 'Share screen'}
+              className="h-8 rounded-xl border flex items-center justify-center cursor-pointer studio-smooth hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-2"
+              style={{
+                backgroundColor: activeCall.screenSharing
+                  ? 'var(--studio-online)'
+                  : 'var(--studio-surface)',
+                borderColor: activeCall.screenSharing
+                  ? 'var(--studio-online)'
+                  : 'var(--studio-border)',
+                color: activeCall.screenSharing ? '#ffffff' : 'var(--studio-ink)',
+                outlineColor: 'var(--studio-accent)',
+              }}
+            >
+              {activeCall.screenSharing ? <MonitorOff size={13} /> : <MonitorUp size={13} />}
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Bottom Profile or Create Account Card */}
-      <div className="mt-4 space-y-2">
+      <div className="mt-3 space-y-2">
         {!isLiveSession && !isDemoMode ? (
           <div
             className="p-3.5 rounded-2xl border space-y-3 text-center"

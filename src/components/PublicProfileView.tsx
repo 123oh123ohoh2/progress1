@@ -27,6 +27,7 @@ import {
   mapBackendUserToMaker,
   normalizeRobloxPresence,
 } from '../utils/backendAdapter';
+import { getMutualFriendsHandles, getRelationshipStatus } from '../utils/studioLogic';
 import { MakerAvatar } from './MakerAvatar';
 import { PinSpecimenVisual } from './PinSpecimenVisual';
 import { SpotifyNowPlayingCard } from './SpotifyNowPlayingCard';
@@ -94,9 +95,9 @@ export function PublicProfileView({
   const [robloxPresence, setRobloxPresence] = useState<RobloxPresenceResponse | null>(null);
   const [steamNP, setSteamNP] = useState<SteamNowPlayingResponse | null>(null);
   const [bannerError, setBannerError] = useState(false);
-  const [followListMode, setFollowListMode] = useState<'followers' | 'following' | null>(
-    null
-  );
+  const [followListMode, setFollowListMode] = useState<
+    'friends' | 'followers' | 'following' | null
+  >(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -174,6 +175,8 @@ export function PublicProfileView({
         following: knownMaker?.following ?? fetchedMaker.following,
         followersCount: knownMaker?.followersCount ?? fetchedMaker.followersCount,
         followers: knownMaker?.followers ?? fetchedMaker.followers,
+        followingCount: knownMaker?.followingCount ?? fetchedMaker.followingCount,
+        followingHandles: knownMaker?.followingHandles ?? fetchedMaker.followingHandles,
       }
     : knownMaker;
 
@@ -192,6 +195,8 @@ export function PublicProfileView({
 
   const followersCount = maker?.followersCount ?? maker?.followers?.length ?? 0;
   const followingCount = maker?.followingCount ?? maker?.followingHandles?.length ?? 0;
+  const friendsHandles = maker ? getMutualFriendsHandles(maker, makersById) : [];
+  const relationship = getRelationshipStatus(currentUser, maker);
   const lastActiveText = maker?.online
     ? maker.statusText?.toLowerCase() === 'away'
       ? 'away'
@@ -277,7 +282,9 @@ export function PublicProfileView({
       : maker;
 
   const followHandlesList =
-    followListMode === 'followers'
+    followListMode === 'friends'
+      ? friendsHandles
+      : followListMode === 'followers'
       ? maker.followers || []
       : followListMode === 'following'
       ? maker.followingHandles || []
@@ -426,6 +433,19 @@ export function PublicProfileView({
                   <button
                     type="button"
                     onClick={() =>
+                      setFollowListMode((m) => (m === 'friends' ? null : 'friends'))
+                    }
+                    className="hover:underline cursor-pointer"
+                  >
+                    <strong>{friendsHandles.length}</strong>{' '}
+                    <span style={{ color: 'var(--studio-ink-muted)' }}>
+                      {friendsHandles.length === 1 ? 'friend' : 'friends'}
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
                       setFollowListMode((m) => (m === 'followers' ? null : 'followers'))
                     }
                     className="hover:underline cursor-pointer"
@@ -486,24 +506,63 @@ export function PublicProfileView({
                 <button
                   type="button"
                   onClick={() => onToggleFollow(maker.id)}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold studio-smooth cursor-pointer border"
+                  title={
+                    relationship === 'friends'
+                      ? 'Mutual follow — click to unfollow'
+                      : relationship === 'follows_you'
+                      ? 'Follows you — follow back to become friends'
+                      : relationship === 'following'
+                      ? 'Click to unfollow'
+                      : 'Follow maker'
+                  }
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-semibold cursor-pointer border border-b-[2px] transition-[transform,opacity,background-color] duration-100 hover:opacity-90 active:translate-y-[1px] active:border-b"
                   style={{
-                    borderColor: 'var(--studio-border)',
-                    backgroundColor: maker.following
-                      ? 'var(--studio-surface-muted)'
-                      : 'var(--studio-accent)',
-                    color: maker.following ? 'var(--studio-ink)' : 'var(--studio-accent-ink)',
+                    borderColor:
+                      relationship === 'friends'
+                        ? 'color-mix(in srgb, var(--studio-online) 42%, var(--studio-border))'
+                        : 'var(--studio-border)',
+                    borderBottomColor:
+                      relationship === 'friends'
+                        ? 'color-mix(in srgb, var(--studio-online) 55%, var(--studio-border))'
+                        : 'color-mix(in srgb, var(--studio-ink) 20%, var(--studio-border))',
+                    backgroundColor:
+                      relationship === 'friends'
+                        ? 'color-mix(in srgb, var(--studio-online) 12%, var(--studio-surface))'
+                        : maker.following
+                        ? 'var(--studio-surface-muted)'
+                        : 'var(--studio-accent)',
+                    color:
+                      relationship === 'friends'
+                        ? 'var(--studio-online)'
+                        : maker.following
+                        ? 'var(--studio-ink)'
+                        : 'var(--studio-accent-ink)',
                   }}
                 >
-                  {maker.following ? <UserCheck size={14} /> : <UserPlus size={14} />}
-                  <span>{maker.following ? 'Following' : 'Follow'}</span>
+                  {relationship === 'friends' ? (
+                    <Users size={14} />
+                  ) : maker.following ? (
+                    <UserCheck size={14} />
+                  ) : (
+                    <UserPlus size={14} />
+                  )}
+                  <span>
+                    {relationship === 'friends'
+                      ? 'Friends'
+                      : relationship === 'follows_you'
+                      ? 'Follow back'
+                      : maker.following
+                      ? 'Following'
+                      : 'Follow'}
+                  </span>
                 </button>
                 <button
                   type="button"
                   onClick={() => onStartDM(maker.id)}
-                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border text-xs font-semibold studio-smooth cursor-pointer"
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl border border-b-[2px] text-xs font-semibold cursor-pointer transition-[transform,opacity] duration-100 hover:opacity-85 active:translate-y-[1px] active:border-b"
                   style={{
                     borderColor: 'var(--studio-border)',
+                    borderBottomColor: 'color-mix(in srgb, var(--studio-ink) 18%, var(--studio-border))',
                     backgroundColor: 'var(--studio-surface)',
                   }}
                 >
@@ -527,8 +586,12 @@ export function PublicProfileView({
                 <span className="inline-flex items-center gap-1.5">
                   <Users size={13} />
                   <span>
-                    {followListMode === 'followers' ? 'Followers' : 'Following'} (
-                    {followHandlesList.length})
+                    {followListMode === 'friends'
+                      ? 'Friends'
+                      : followListMode === 'followers'
+                      ? 'Followers'
+                      : 'Following'}{' '}
+                    ({followHandlesList.length})
                   </span>
                 </span>
                 <button

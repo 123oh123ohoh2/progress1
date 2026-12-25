@@ -1,7 +1,12 @@
-import { MessageSquare, Music, Tv, X } from 'lucide-react';
+import { MessageSquare, Music, Phone, Tv, Users, X } from 'lucide-react';
 import type { MakerProfile } from '../types/studio';
 import { formatInstagramLastActive } from '../utils/backendAdapter';
-import { resolveOnlineRailDisplay, splitOnlineAndOfflineMakers } from '../utils/studioLogic';
+import {
+  getRelationshipStatus,
+  resolveOnlineRailDisplay,
+  sortMakersFriendsFirst,
+  splitOnlineAndOfflineMakers,
+} from '../utils/studioLogic';
 import { MakerAvatar } from './MakerAvatar';
 import { SpotifyEqBars, SpotifyGlyph } from './SpotifyNowPlayingCard';
 import { DisplayBadgeIcon } from './UserBadges';
@@ -27,6 +32,7 @@ function RobloxGlyph({ size = 11, className = '' }: { size?: number; className?:
 interface RightOnlineRailProps {
   makers: MakerProfile[];
   currentUserId?: string;
+  currentUser?: MakerProfile | null;
   selectedMakerId: string | null;
   mobileOpen: boolean;
   desktopOpen?: boolean;
@@ -42,6 +48,7 @@ interface RightOnlineRailProps {
 export function RightOnlineRail({
   makers,
   currentUserId = 'me',
+  currentUser: currentUserProp = null,
   selectedMakerId,
   mobileOpen,
   desktopOpen = true,
@@ -53,8 +60,12 @@ export function RightOnlineRail({
   onOpenProfile,
   onJoinWatchParty,
 }: RightOnlineRailProps) {
-  const { online, offline } = splitOnlineAndOfflineMakers(makers);
+  const currentUser = currentUserProp ?? makers.find((m) => m.id === currentUserId) ?? null;
+  const { online: rawOnline, offline: rawOffline } = splitOnlineAndOfflineMakers(makers);
+  const online = sortMakersFriendsFirst(rawOnline, currentUser);
+  const offline = sortMakersFriendsFirst(rawOffline, currentUser);
   const selectedMaker = makers.find((m) => m.id === selectedMakerId) ?? null;
+  const selectedRel = selectedMaker ? getRelationshipStatus(currentUser, selectedMaker) : 'none';
 
   const renderRailBody = (onClose?: () => void) => (
     <div className="flex flex-col h-full p-3.5 select-none">
@@ -83,7 +94,10 @@ export function RightOnlineRail({
           const isSelected = selectedMaker?.id === maker.id;
           const display = resolveOnlineRailDisplay(maker);
 
-          const renderActivityIcon = (kind: 'watch' | 'spotify' | 'roblox') => {
+          const renderActivityIcon = (kind: 'call' | 'watch' | 'spotify' | 'roblox') => {
+            if (kind === 'call') {
+              return <Phone size={11} className="shrink-0" style={{ color: 'var(--studio-online)' }} />;
+            }
             if (kind === 'watch') {
               return (
                 <Tv
@@ -122,7 +136,19 @@ export function RightOnlineRail({
                 }
               />
               <div className="min-w-0 flex-1">
-                <div className="text-xs font-medium truncate">{maker.name}</div>
+                <div className="text-xs font-medium truncate flex items-center gap-1">
+                  <span className="truncate">{maker.name}</span>
+                  {getRelationshipStatus(currentUser, maker) === 'friends' && (
+                    <span
+                      title="Friends (mutual follow)"
+                      aria-label="Friends"
+                      className="shrink-0 inline-flex items-center"
+                      style={{ color: 'var(--studio-online)' }}
+                    >
+                      <Users size={10} />
+                    </span>
+                  )}
+                </div>
                 {display.mode === 'mood' ? (
                   <div
                     className="text-[11px] flex items-center gap-1 min-w-0"
@@ -148,9 +174,7 @@ export function RightOnlineRail({
                   >
                     {renderActivityIcon(display.activityKind)}
                     <span className="truncate">
-                      {display.trailingStatus
-                        ? `${display.trailingStatus} · ${display.label}`
-                        : display.label}
+                      {display.trailingStatus || display.label}
                     </span>
                   </div>
                 ) : (
@@ -226,8 +250,10 @@ export function RightOnlineRail({
                   className="text-[11px] font-mono-tabular truncate"
                   style={{ color: 'var(--studio-ink-muted)' }}
                 >
-                  @{selectedMaker.handle} · {selectedMaker.streakDays}d ·{' '}
-                  {selectedMaker.followersCount ?? selectedMaker.followers?.length ?? 0} followers
+                  @{selectedMaker.handle} · {selectedMaker.streakDays}d
+                  {selectedRel === 'friends'
+                    ? ' · Friends'
+                    : ` · ${selectedMaker.followersCount ?? selectedMaker.followers?.length ?? 0} followers`}
                 </div>
               </div>
             </div>
@@ -270,8 +296,47 @@ export function RightOnlineRail({
           >
             {selectedMaker.bio}
           </p>
+          {selectedMaker.listeningActivity?.isPlaying && (
+            <div
+              data-testid="quickcard-activity-spotify"
+              className="rounded-lg px-2.5 py-2 flex items-center gap-2 border"
+              style={{
+                background:
+                  'linear-gradient(120deg, rgba(11, 51, 32, 0.92) 0%, rgba(20, 92, 54, 0.92) 58%, rgba(29, 185, 84, 0.92) 100%)',
+                borderColor: 'rgba(29, 185, 84, 0.35)',
+              }}
+            >
+              {selectedMaker.listeningActivity.albumArt ? (
+                <img
+                  src={selectedMaker.listeningActivity.albumArt}
+                  alt={selectedMaker.listeningActivity.trackName}
+                  referrerPolicy="no-referrer"
+                  className="w-7 h-7 rounded-md object-cover shrink-0"
+                />
+              ) : (
+                <div className="w-7 h-7 rounded-md bg-white/15 text-white flex items-center justify-center shrink-0">
+                  <Music size={12} />
+                </div>
+              )}
+              <div className="min-w-0 flex-1 text-white">
+                <div className="flex items-center justify-between gap-1 text-[9px] font-mono-tabular uppercase tracking-wider text-white/80 font-semibold">
+                  <span className="truncate">Listening to Spotify</span>
+                  <SpotifyEqBars color="#8df5b1" playing className="h-2.5" />
+                </div>
+                <div className="text-[11px] font-semibold truncate">
+                  {selectedMaker.listeningActivity.trackName}
+                </div>
+                {selectedMaker.listeningActivity.artistNames && (
+                  <div className="text-[10px] text-white/75 truncate">
+                    by {selectedMaker.listeningActivity.artistNames}
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
           {selectedMaker.watchActivity && (
             <div
+              data-testid="quickcard-activity-watch"
               className="rounded-lg px-2.5 py-2 space-y-2 border"
               style={{
                 backgroundColor: 'var(--studio-surface)',
@@ -326,38 +391,67 @@ export function RightOnlineRail({
               )}
             </div>
           )}
-          {selectedMaker.listeningActivity?.isPlaying && (
+          {selectedMaker.callActivity?.callId && (
             <div
+              data-testid="quickcard-activity-call"
               className="rounded-lg px-2.5 py-2 flex items-center gap-2 border"
               style={{
-                background:
-                  'linear-gradient(120deg, rgba(11, 51, 32, 0.92) 0%, rgba(20, 92, 54, 0.92) 58%, rgba(29, 185, 84, 0.92) 100%)',
-                borderColor: 'rgba(29, 185, 84, 0.35)',
+                backgroundColor: 'var(--studio-surface)',
+                borderColor: 'var(--studio-border)',
               }}
             >
-              {selectedMaker.listeningActivity.albumArt ? (
-                <img
-                  src={selectedMaker.listeningActivity.albumArt}
-                  alt={selectedMaker.listeningActivity.trackName}
-                  referrerPolicy="no-referrer"
-                  className="w-7 h-7 rounded-md object-cover shrink-0"
-                />
-              ) : (
-                <div className="w-7 h-7 rounded-md bg-white/15 text-white flex items-center justify-center shrink-0">
-                  <Music size={12} />
-                </div>
-              )}
-              <div className="min-w-0 flex-1 text-white">
-                <div className="flex items-center justify-between gap-1 text-[9px] font-mono-tabular uppercase tracking-wider text-white/80 font-semibold">
-                  <span className="truncate">Spotify · Listening</span>
-                  <SpotifyEqBars color="#8df5b1" playing className="h-2.5" />
+              <div
+                className="w-7 h-7 rounded-md flex items-center justify-center shrink-0"
+                style={{
+                  backgroundColor: 'color-mix(in srgb, var(--studio-online) 16%, transparent)',
+                  color: 'var(--studio-online)',
+                }}
+              >
+                <Phone size={13} />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div
+                  className="text-[9px] font-mono-tabular uppercase tracking-wider font-semibold truncate"
+                  style={{ color: 'var(--studio-online)' }}
+                >
+                  {selectedMaker.callActivity.isScreenSharing
+                    ? 'Sharing screen'
+                    : selectedMaker.callActivity.isVideo
+                    ? 'In video call'
+                    : 'In voice channel'}
                 </div>
                 <div className="text-[11px] font-semibold truncate">
-                  {selectedMaker.listeningActivity.trackName}
+                  {selectedMaker.callActivity.label}
                 </div>
               </div>
             </div>
           )}
+          {selectedMaker.robloxActivity &&
+            (selectedMaker.robloxActivity.state === 'in_game' ||
+              selectedMaker.robloxActivity.state === 'in_studio') && (
+              <div
+                data-testid="quickcard-activity-roblox"
+                className="rounded-lg px-2.5 py-2 flex items-center gap-2 border"
+                style={{
+                  backgroundColor: 'var(--studio-surface)',
+                  borderColor: 'var(--studio-border)',
+                }}
+              >
+                <div className="w-7 h-7 rounded-md flex items-center justify-center shrink-0 bg-[#E2231A]/10">
+                  <RobloxGlyph size={14} />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="text-[9px] font-mono-tabular uppercase tracking-wider font-semibold text-[#16a34a] truncate">
+                    {selectedMaker.robloxActivity.state === 'in_studio'
+                      ? 'Developing in Roblox Studio'
+                      : 'Playing Roblox'}
+                  </div>
+                  <div className="text-[11px] font-semibold truncate">
+                    {selectedMaker.robloxActivity.gameName || 'Roblox'}
+                  </div>
+                </div>
+              </div>
+            )}
           <div className="space-y-1.5 pt-0.5">
             {selectedMaker.id !== currentUserId && (
               <div className="flex items-center gap-1.5">
@@ -376,13 +470,26 @@ export function RightOnlineRail({
                 <button
                   type="button"
                   onClick={() => onToggleFollow(selectedMaker.id)}
-                  className="py-1.5 px-2.5 rounded-lg border text-[11px] font-medium studio-smooth cursor-pointer"
+                  className="py-1.5 px-2.5 rounded-lg border border-b-[2px] text-[11px] font-semibold cursor-pointer transition-[transform,opacity] duration-100 hover:opacity-90 active:translate-y-[1px] active:border-b"
                   style={{
-                    borderColor: 'var(--studio-border)',
-                    backgroundColor: 'var(--studio-surface)',
+                    borderColor:
+                      selectedRel === 'friends'
+                        ? 'color-mix(in srgb, var(--studio-online) 42%, var(--studio-border))'
+                        : 'var(--studio-border)',
+                    backgroundColor:
+                      selectedRel === 'friends'
+                        ? 'color-mix(in srgb, var(--studio-online) 12%, var(--studio-surface))'
+                        : 'var(--studio-surface)',
+                    color: selectedRel === 'friends' ? 'var(--studio-online)' : 'var(--studio-ink)',
                   }}
                 >
-                  {selectedMaker.following ? 'Following' : 'Follow'}
+                  {selectedRel === 'friends'
+                    ? 'Friends'
+                    : selectedRel === 'follows_you'
+                    ? 'Follow back'
+                    : selectedMaker.following
+                    ? 'Following'
+                    : 'Follow'}
                 </button>
               </div>
             )}

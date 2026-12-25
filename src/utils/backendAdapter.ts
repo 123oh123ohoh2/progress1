@@ -1,4 +1,5 @@
 import { STUDIO_STICKERS } from '../data/stickers';
+import { extractCallLogFromText } from './callProtocol';
 import { extractDmGameFromText } from './dmGames';
 import { extractWatchInviteFromText } from './watchParty';
 import type {
@@ -580,6 +581,25 @@ export function formatClockTime(iso?: string): string {
   return `${h12}:${mins} ${suffix}`;
 }
 
+export function formatCompactRelativeTime(iso?: string, nowMs = Date.now()): string {
+  if (!iso) return '';
+  const ts = new Date(iso).getTime();
+  if (Number.isNaN(ts)) return '';
+  const diffSec = Math.max(0, Math.floor((nowMs - ts) / 1000));
+  if (diffSec < 60) return 'now';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h`;
+  const diffDay = Math.floor(diffHr / 24);
+  if (diffDay < 7) return `${diffDay}d`;
+  const diffWeek = Math.floor(diffDay / 7);
+  if (diffWeek < 5) return `${diffWeek}w`;
+  const diffMonth = Math.floor(diffDay / 30);
+  if (diffMonth < 12) return `${diffMonth}mo`;
+  return `${Math.max(1, Math.floor(diffDay / 365))}y`;
+}
+
 export function normalizeBackendCategory(
   raw?: string | null
 ): ProgressPin['category'] {
@@ -801,7 +821,8 @@ export function mapBackendMessageToChannelMessage(
   msg: BackendChatMessage,
   currentUsername: string | null
 ): ChannelMessage {
-  const { cleanText: textWithoutGame, dmGame } = extractDmGameFromText(msg.body);
+  const { cleanText: textWithoutCallLog, callLog } = extractCallLogFromText(msg.body);
+  const { cleanText: textWithoutGame, dmGame } = extractDmGameFromText(textWithoutCallLog);
   const { cleanText: textWithoutInvite, watchInvite } = extractWatchInviteFromText(textWithoutGame);
   const { cleanText, stickerUrl } = extractStickerFromText(textWithoutInvite);
   const reactions = Object.entries(msg.reactions || {}).map(([emoji, users]) => ({
@@ -825,6 +846,7 @@ export function mapBackendMessageToChannelMessage(
     gameData,
     watchInvite,
     dmGame,
+    callLog,
     createdAt: formatClockTime(msg.time),
     reactions,
   };
@@ -878,7 +900,8 @@ function mapSingleBackendDmMessage(
   peerReadIso: string | undefined,
   peerReadMs: number
 ): DirectMessage {
-  const { cleanText: textWithoutGame, dmGame } = extractDmGameFromText(m.body);
+  const { cleanText: textWithoutCallLog, callLog } = extractCallLogFromText(m.body);
+  const { cleanText: textWithoutGame, dmGame } = extractDmGameFromText(textWithoutCallLog);
   const { cleanText: textWithoutInvite, watchInvite } =
     extractWatchInviteFromText(textWithoutGame);
   const { cleanText, stickerUrl } = extractStickerFromText(textWithoutInvite);
@@ -918,6 +941,7 @@ function mapSingleBackendDmMessage(
     gameData,
     watchInvite,
     dmGame,
+    callLog,
     seenByPeer: Boolean(
       m.seen || m.isRead || m.read || readByOthers || seenByCursor
     ),
@@ -986,8 +1010,11 @@ export function mapBackendConversationToDmThread(
   mappedMessages = applyPeerReplyReadInference(mappedMessages, meLower);
 
   if (mappedMessages.length === 0 && conv.lastMessage) {
-    const { cleanText: textWithoutGame, dmGame } = extractDmGameFromText(
+    const { cleanText: textWithoutCallLog, callLog } = extractCallLogFromText(
       conv.lastMessage.body
+    );
+    const { cleanText: textWithoutGame, dmGame } = extractDmGameFromText(
+      textWithoutCallLog
     );
     const { cleanText: textWithoutInvite, watchInvite } =
       extractWatchInviteFromText(textWithoutGame);
@@ -1004,6 +1031,7 @@ export function mapBackendConversationToDmThread(
       stickerUrl,
       watchInvite,
       dmGame,
+      callLog,
       imageUrl: conv.lastMessage.image || undefined,
       seenByPeer: stubSeenByCursor,
       seenAt: stubSeenByCursor && peerReadIso ? formatClockTime(peerReadIso) : undefined,
@@ -1037,6 +1065,9 @@ function isSameOptimisticContent(a: DirectMessage, b: DirectMessage): boolean {
     (a.imageUrl || '') === (b.imageUrl || '') &&
     (a.dmGame?.gameId || '') === (b.dmGame?.gameId || '') &&
     (a.watchInvite?.partyCode || '') === (b.watchInvite?.partyCode || '') &&
+    (a.callLog?.callId || '') === (b.callLog?.callId || '') &&
+    (a.callLog?.outcome || '') === (b.callLog?.outcome || '') &&
+    (a.callLog?.ts || 0) === (b.callLog?.ts || 0) &&
     (a.songData?.spotifyUrl || a.songData?.name || '') ===
       (b.songData?.spotifyUrl || b.songData?.name || '') &&
     (a.gameData?.prompt || '') === (b.gameData?.prompt || '')

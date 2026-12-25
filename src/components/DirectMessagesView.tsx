@@ -15,6 +15,7 @@ import {
   CheckCheck,
   Flame,
   Gamepad2,
+  Heart,
   ImagePlus,
   Loader2,
   Music,
@@ -26,6 +27,8 @@ import {
   SmilePlus,
   SquarePen,
   Tv,
+  Users,
+  Video,
   X,
 } from 'lucide-react';
 import {
@@ -49,11 +52,13 @@ import { useChatAutoScroll } from '../hooks/useChatAutoScroll';
 import {
   extractBackendLastActive,
   formatClockTime,
+  formatCompactRelativeTime,
   formatInstagramLastActive,
   getActiveMentionQuery,
   normalizeRobloxPresence,
   pickNewestTimestamp,
 } from '../utils/backendAdapter';
+import { getRelationshipStatus } from '../utils/studioLogic';
 import {
   createInitialDmGame,
   getDmGamePreviewText,
@@ -66,6 +71,8 @@ import {
 } from '../utils/dmStreaks';
 import { playListenTogetherSound } from '../utils/soundEffects';
 import type {
+  ActiveCallState,
+  CallParticipant,
   ChatReplyRef,
   ChatSendPayload,
   ChatSongData,
@@ -76,7 +83,10 @@ import type {
   WatchInviteData,
   WatchParty,
 } from '../types/studio';
+import { getCallLogPreviewText } from '../utils/callProtocol';
+import { CallStageView } from './CallStageView';
 import { ChatGamePickerPopover } from './ChatGamesModal';
+import { DmCallLogCard } from './DmCallLogCard';
 import { DmTurnGameCard } from './DmTurnGameCard';
 import { notifyListenSessionChanged } from './SpotifyListenMiniPlayer';
 import {
@@ -95,6 +105,7 @@ import {
   resizeChatImageToDataUrl,
 } from './ChatMessageMedia';
 import { MakerAvatar } from './MakerAvatar';
+import { MessageReactionsRow } from './MessageReactionsBar';
 import { DmListenBanner } from './SpotifyNowPlayingCard';
 import { StickerPicker } from './StickerPicker';
 
@@ -117,6 +128,7 @@ interface DirectMessagesViewProps {
   onSendMessage: (threadId: string, payload: ChatSendPayload) => void;
   onRetryMessage?: (threadId: string, messageId: string) => void;
   onRemoveFailedMessage?: (threadId: string, messageId: string) => void;
+  onToggleReaction?: (threadId: string, messageId: string, emoji: string) => void;
   onTyping?: (threadId: string, isTyping?: boolean) => void;
   onOpenMaker: (makerId: string) => void;
   onPeerLastActive?: (makerId: string, lastActive: string, backendId?: string) => void;
@@ -124,6 +136,23 @@ interface DirectMessagesViewProps {
   onOpenWatchTogether?: () => void;
   onOpenMoodPicker?: () => void;
   onToast?: (msg: string) => void;
+  activeCall?: ActiveCallState | null;
+  callParticipants?: CallParticipant[];
+  callLocalStream?: MediaStream | null;
+  callScreenStream?: MediaStream | null;
+  callRemoteStreamsByHandle?: Record<string, MediaStream>;
+  callRemoteScreenStreamsByHandle?: Record<string, MediaStream>;
+  callSpeakingByHandle?: Record<string, boolean>;
+  callDurationSec?: number;
+  callVolume?: number;
+  onChangeCallVolume?: (volume: number) => void;
+  onStartCall?: (partner: MakerProfile, options?: { video?: boolean; dmThreadId?: string }) => void;
+  onToggleCallMute?: () => void;
+  onToggleCallDeafen?: () => void;
+  onToggleCallCamera?: () => void;
+  onToggleCallScreenShare?: () => void;
+  onExpandCall?: () => void;
+  onLeaveCall?: () => void;
 }
 
 const GAME_CACHE_TTL = 30_000;
@@ -200,6 +229,7 @@ export function DirectMessagesView({
   onSendMessage,
   onRetryMessage,
   onRemoveFailedMessage,
+  onToggleReaction,
   onTyping,
   onOpenMaker,
   onPeerLastActive,
@@ -207,6 +237,23 @@ export function DirectMessagesView({
   onOpenWatchTogether,
   onOpenMoodPicker,
   onToast,
+  activeCall = null,
+  callParticipants = [],
+  callLocalStream = null,
+  callScreenStream = null,
+  callRemoteStreamsByHandle = {},
+  callRemoteScreenStreamsByHandle = {},
+  callSpeakingByHandle = {},
+  callDurationSec = 0,
+  callVolume = 1,
+  onChangeCallVolume,
+  onStartCall,
+  onToggleCallMute,
+  onToggleCallDeafen,
+  onToggleCallCamera,
+  onToggleCallScreenShare,
+  onExpandCall,
+  onLeaveCall,
 }: DirectMessagesViewProps) {
   const [threadSearch, setThreadSearch] = useState('');
   const [newChatOpen, setNewChatOpen] = useState(false);
@@ -226,6 +273,30 @@ export function DirectMessagesView({
   const [dragOver, setDragOver] = useState(false);
   const [mentionIndex, setMentionIndex] = useState(0);
   const [activeElevatorGameId, setActiveElevatorGameId] = useState<string | null>(null);
+  const [heartBurst, setHeartBurst] = useState<{ msgId: string; nonce: number } | null>(null);
+  const heartBurstTimerRef = useRef<number | null>(null);
+  const lastTapRef = useRef<{ msgId: string; ts: number } | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (heartBurstTimerRef.current) {
+        window.clearTimeout(heartBurstTimerRef.current);
+      }
+    };
+  }, []);
+
+  const triggerHeartReaction = (msgId: string) => {
+    if (!activeThread || !onToggleReaction) return;
+    onToggleReaction(activeThread.id, msgId, '❤️');
+    setHeartBurst((prev) => ({ msgId, nonce: (prev?.nonce ?? 0) + 1 }));
+    if (heartBurstTimerRef.current) {
+      window.clearTimeout(heartBurstTimerRef.current);
+    }
+    heartBurstTimerRef.current = window.setTimeout(() => {
+      setHeartBurst(null);
+      heartBurstTimerRef.current = null;
+    }, 700);
+  };
 
   const [partnerTrack, setPartnerTrack] = useState<SpotifyNowPlayingTrack | null>(null);
   const [partnerSession, setPartnerSession] = useState<ListenSession | null>(null);
@@ -1024,50 +1095,54 @@ export function DirectMessagesView({
             </div>
           )}
 
-          {/* Instagram-style Notes / Moods Row */}
+          {/* Instagram-style Single-Row Notes with Floating Thought Bubbles */}
           {(onOpenMoodPicker || friendsWithNotes.length > 0) && (
             <div
-              className="flex flex-wrap items-end gap-2 overflow-hidden pt-1 pb-1"
+              className="flex flex-nowrap items-end gap-3 overflow-x-auto no-scrollbar pt-2 pb-1 -mx-1 px-1"
               aria-label="Mood notes"
             >
               {meForNotes && meForNotes.online && onOpenMoodPicker && (
                 <button
                   type="button"
                   onClick={onOpenMoodPicker}
-                  className="flex flex-col items-center gap-1 shrink-0 w-[76px] group cursor-pointer"
+                  className="flex flex-col items-center shrink-0 w-[68px] group cursor-pointer"
                   aria-label={
                     meForNotes.customMood ? 'Edit your mood note' : 'Share a mood note'
                   }
                 >
-                  <div
-                    className="relative px-2 py-1 rounded-xl border text-[10px] leading-[1.15] max-w-[76px] flex items-center gap-1 shadow-2xs"
-                    style={{
-                      backgroundColor: meForNotes.customMood
-                        ? 'var(--studio-surface-muted)'
-                        : 'var(--studio-surface)',
-                      borderColor: 'var(--studio-border)',
-                      color: meForNotes.customMood
-                        ? 'var(--studio-ink)'
-                        : 'var(--studio-ink-muted)',
-                    }}
-                  >
-                    {meForNotes.customMood?.stickerUrl && (
-                      <img
-                        src={meForNotes.customMood.stickerUrl}
-                        alt=""
-                        referrerPolicy="no-referrer"
-                        className="w-3.5 h-3.5 object-contain shrink-0"
-                      />
-                    )}
-                    <span className="line-clamp-2 font-medium text-left">
-                      {meForNotes.customMood?.text || '+ Note'}
-                    </span>
+                  <div className="relative z-10 -mb-2.5 flex flex-col items-center">
+                    <div
+                      className="px-2.5 py-1.5 rounded-2xl text-[10px] leading-[1.15] max-w-[74px] flex items-center gap-1 shadow-sm"
+                      style={{
+                        backgroundColor: 'var(--studio-surface-muted)',
+                        color: meForNotes.customMood
+                          ? 'var(--studio-ink)'
+                          : 'var(--studio-ink-muted)',
+                      }}
+                    >
+                      {meForNotes.customMood?.stickerUrl && (
+                        <img
+                          src={meForNotes.customMood.stickerUrl}
+                          alt=""
+                          referrerPolicy="no-referrer"
+                          className="w-3.5 h-3.5 object-contain shrink-0"
+                        />
+                      )}
+                      <span className="truncate font-medium text-center">
+                        {meForNotes.customMood?.text || 'Note…'}
+                      </span>
+                    </div>
+                    <span
+                      aria-hidden="true"
+                      className="w-2 h-2 rounded-full -mt-0.5 self-start ml-3 shadow-xs"
+                      style={{ backgroundColor: 'var(--studio-surface-muted)' }}
+                    />
                   </div>
                   <div className="group-hover:scale-105 studio-smooth">
-                    <MakerAvatar maker={meForNotes} size="md" showOnlineDot />
+                    <MakerAvatar maker={meForNotes} size="inbox" showOnlineDot />
                   </div>
                   <span
-                    className="text-[10px] truncate max-w-[72px]"
+                    className="text-[10px] truncate max-w-[66px] mt-1"
                     style={{ color: 'var(--studio-ink-muted)' }}
                   >
                     Your note
@@ -1091,34 +1166,40 @@ export function DirectMessagesView({
                       onStartThreadWithMaker?.(friend.id);
                     }
                   }}
-                  className="flex flex-col items-center gap-1 shrink-0 w-[76px] group cursor-pointer"
+                  className="flex flex-col items-center shrink-0 w-[68px] group cursor-pointer"
                   title={`${friend.name}: ${friend.customMood?.text || 'Mood'}`}
                 >
-                  <div
-                    className="relative px-2 py-1 rounded-xl border text-[10px] leading-[1.15] max-w-[76px] flex items-center gap-1 shadow-2xs"
-                    style={{
-                      backgroundColor: 'var(--studio-surface-muted)',
-                      borderColor: 'var(--studio-border)',
-                      color: 'var(--studio-ink)',
-                    }}
-                  >
-                    {friend.customMood?.stickerUrl && (
-                      <img
-                        src={friend.customMood.stickerUrl}
-                        alt=""
-                        referrerPolicy="no-referrer"
-                        className="w-3.5 h-3.5 object-contain shrink-0"
-                      />
-                    )}
-                    <span className="line-clamp-2 font-medium text-left">
-                      {friend.customMood?.text || 'Mood'}
-                    </span>
+                  <div className="relative z-10 -mb-2.5 flex flex-col items-center">
+                    <div
+                      className="px-2.5 py-1.5 rounded-2xl text-[10px] leading-[1.15] max-w-[74px] flex items-center gap-1 shadow-sm"
+                      style={{
+                        backgroundColor: 'var(--studio-surface-muted)',
+                        color: 'var(--studio-ink)',
+                      }}
+                    >
+                      {friend.customMood?.stickerUrl && (
+                        <img
+                          src={friend.customMood.stickerUrl}
+                          alt=""
+                          referrerPolicy="no-referrer"
+                          className="w-3.5 h-3.5 object-contain shrink-0"
+                        />
+                      )}
+                      <span className="truncate font-medium text-center">
+                        {friend.customMood?.text || 'Mood'}
+                      </span>
+                    </div>
+                    <span
+                      aria-hidden="true"
+                      className="w-2 h-2 rounded-full -mt-0.5 self-start ml-3 shadow-xs"
+                      style={{ backgroundColor: 'var(--studio-surface-muted)' }}
+                    />
                   </div>
                   <div className="group-hover:scale-105 studio-smooth">
-                    <MakerAvatar maker={friend} size="md" showOnlineDot />
+                    <MakerAvatar maker={friend} size="inbox" showOnlineDot />
                   </div>
                   <span
-                    className="text-[10px] truncate max-w-[72px]"
+                    className="text-[10px] truncate max-w-[66px] mt-1"
                     style={{ color: 'var(--studio-ink-muted)' }}
                   >
                     @{friend.handle}
@@ -1164,45 +1245,52 @@ export function DirectMessagesView({
               const lastMsg = thread.messages[thread.messages.length - 1];
               const isUnread = thread.unreadCount > 0;
               const previewText = lastMsg
-                ? `${
-                    lastMsg.deliveryStatus === 'failed'
-                      ? 'Not sent · '
-                      : lastMsg.dmGame
-                      ? ''
-                      : isOutgoingMsg(lastMsg.senderId)
-                      ? 'You: '
-                      : ''
-                  }${
-                    lastMsg.text ||
-                    (lastMsg.dmGame
-                      ? getDmGamePreviewText(lastMsg.dmGame, meDisplayHandle)
-                      : lastMsg.watchInvite
-                      ? `Watch Party: ${lastMsg.watchInvite.partyTitle}`
-                      : lastMsg.songData
-                      ? `Shared ${lastMsg.songData.name}`
-                      : lastMsg.imageUrl
-                      ? 'Sent a photo'
-                      : lastMsg.stickerUrl
-                      ? 'Sent a sticker'
-                      : 'Message')
-                  }`
+                ? lastMsg.callLog
+                  ? getCallLogPreviewText(lastMsg.callLog, meDisplayHandle)
+                  : `${
+                      lastMsg.deliveryStatus === 'failed'
+                        ? 'Not sent · '
+                        : lastMsg.dmGame
+                        ? ''
+                        : isOutgoingMsg(lastMsg.senderId)
+                        ? 'You: '
+                        : ''
+                    }${
+                      lastMsg.text ||
+                      (lastMsg.dmGame
+                        ? getDmGamePreviewText(lastMsg.dmGame, meDisplayHandle)
+                        : lastMsg.watchInvite
+                        ? `Watch Party: ${lastMsg.watchInvite.partyTitle}`
+                        : lastMsg.songData
+                        ? `Shared ${lastMsg.songData.name}`
+                        : lastMsg.imageUrl
+                        ? 'Sent a photo'
+                        : lastMsg.stickerUrl
+                        ? 'Sent a sticker'
+                        : 'Message')
+                    }`
+                : person.online
+                ? 'Active now'
                 : 'Start a conversation';
+              const rowRelTime = lastMsg
+                ? formatCompactRelativeTime(lastMsg.createdAtIso || lastMsg.createdAt, nowTick)
+                : '';
 
               return (
                 <button
                   key={thread.id}
                   type="button"
                   onClick={() => onSelectThread(thread.id)}
-                  className="w-full px-3 py-2.5 rounded-2xl text-left flex items-center gap-3 studio-smooth cursor-pointer"
+                  className="w-full px-3 py-2.5 rounded-xl text-left flex items-center gap-3 studio-smooth cursor-pointer hover:bg-[color-mix(in_srgb,var(--studio-ink)_4%,transparent)]"
                   style={{
                     backgroundColor: isActive
-                      ? 'var(--studio-surface-muted)'
-                      : 'transparent',
+                      ? 'color-mix(in srgb, var(--studio-ink) 6%, transparent)'
+                      : undefined,
                   }}
                 >
                   <MakerAvatar
                     maker={person}
-                    size="lg"
+                    size="inbox"
                     showOnlineDot
                     dotBorderColor={
                       isActive ? 'var(--studio-surface-muted)' : 'var(--studio-surface)'
@@ -1238,21 +1326,31 @@ export function DirectMessagesView({
                     </div>
 
                     <div className="flex items-center justify-between gap-2 mt-0.5">
-                      <p
-                        className={`text-xs truncate ${isUnread ? 'font-semibold' : ''}`}
-                        style={{
-                          color: isUnread
-                            ? 'var(--studio-ink)'
-                            : 'var(--studio-ink-muted)',
-                        }}
-                      >
-                        {previewText}
-                      </p>
+                      <div className="flex items-center gap-1 min-w-0 flex-1">
+                        <p
+                          className={`text-xs truncate min-w-0 ${isUnread ? 'font-semibold' : ''}`}
+                          style={{
+                            color: isUnread
+                              ? 'var(--studio-ink)'
+                              : 'var(--studio-ink-muted)',
+                          }}
+                        >
+                          {previewText}
+                        </p>
+                        {rowRelTime && (
+                          <span
+                            className="text-[11px] font-mono-tabular shrink-0 whitespace-nowrap"
+                            style={{ color: 'var(--studio-ink-muted)' }}
+                          >
+                            · {rowRelTime}
+                          </span>
+                        )}
+                      </div>
 
                       {isUnread && (
                         <span
                           aria-label={`${thread.unreadCount} unread messages`}
-                          className="w-2.5 h-2.5 rounded-full shrink-0"
+                          className="w-2 h-2 rounded-full shrink-0"
                           style={{ backgroundColor: 'var(--studio-accent)' }}
                         />
                       )}
@@ -1342,6 +1440,16 @@ export function DirectMessagesView({
                   >
                     @{partner.handle}
                   </span>
+                  {getRelationshipStatus(currentUser ?? meMaker, partner) === 'friends' && (
+                    <span
+                      title="Friends (mutual follow)"
+                      className="inline-flex items-center gap-0.5 text-[10px] font-semibold shrink-0 ml-1"
+                      style={{ color: 'var(--studio-online)' }}
+                    >
+                      <Users size={10} />
+                      <span>Friends</span>
+                    </span>
+                  )}
                 </div>
                 {(() => {
                   const hasMood = Boolean(
@@ -1355,86 +1463,111 @@ export function DirectMessagesView({
                       : partner.listeningActivity?.isPlaying
                       ? partner.listeningActivity.trackName
                       : null;
-                  const watchingTitle = partner.watchActivity?.partyTitle || null;
+                  const watchingTitle =
+                    partner.watchActivity?.mediaTitle ||
+                    partner.watchActivity?.partyTitle ||
+                    null;
+                  const callLabel = partner.callActivity?.callId
+                    ? partner.callActivity.label
+                    : null;
+                  const robloxLabel =
+                    partner.robloxActivity &&
+                    (partner.robloxActivity.state === 'in_game' ||
+                      partner.robloxActivity.state === 'in_studio')
+                      ? partner.robloxActivity.gameName ||
+                        (partner.robloxActivity.state === 'in_studio'
+                          ? 'Roblox Studio'
+                          : 'Roblox')
+                      : null;
+
+                  const topActivityIcon = listeningTrack ? (
+                    <Music size={11} className="shrink-0 text-[#1DB954]" />
+                  ) : watchingTitle ? (
+                    <Tv
+                      size={11}
+                      className="shrink-0"
+                      style={{ color: 'var(--studio-accent)' }}
+                    />
+                  ) : callLabel ? (
+                    <Phone
+                      size={11}
+                      className="shrink-0"
+                      style={{ color: 'var(--studio-online)' }}
+                    />
+                  ) : robloxLabel ? (
+                    <Gamepad2 size={11} className="shrink-0 text-[#16a34a]" />
+                  ) : null;
 
                   if (hasMood && partner.customMood) {
                     return (
-                      <div className="space-y-0.5 min-w-0">
-                        <div
-                          className="text-xs truncate flex items-center gap-1.5"
-                          style={{ color: 'var(--studio-ink)' }}
-                          title={partner.customMood.text || 'Mood'}
-                        >
-                          {partner.customMood.stickerUrl && (
-                            <img
-                              src={partner.customMood.stickerUrl}
-                              alt=""
-                              referrerPolicy="no-referrer"
-                              className="w-3.5 h-3.5 object-contain shrink-0"
-                            />
-                          )}
-                          <span className="truncate font-medium">
-                            {partner.customMood.text || 'Mood'}
-                          </span>
-                        </div>
-                        <div
-                          data-testid="dm-header-active-status"
-                          className="text-[11px] truncate"
-                          style={{
-                            color: partner.online
-                              ? 'var(--studio-online)'
-                              : 'var(--studio-ink-muted)',
-                          }}
-                        >
-                          {partnerActiveLabel}
-                        </div>
+                      <div
+                        data-testid="dm-header-active-status"
+                        className="text-xs truncate flex items-center gap-1.5"
+                        style={{ color: 'var(--studio-ink)' }}
+                        title={partner.customMood.text || 'Mood'}
+                      >
+                        {topActivityIcon}
+                        {partner.customMood.stickerUrl && (
+                          <img
+                            src={partner.customMood.stickerUrl}
+                            alt=""
+                            referrerPolicy="no-referrer"
+                            className="w-3.5 h-3.5 object-contain shrink-0"
+                          />
+                        )}
+                        <span className="truncate font-medium">
+                          {partner.customMood.text || 'Mood'}
+                        </span>
                       </div>
                     );
                   }
 
                   if (listeningTrack) {
                     return (
-                      <div className="space-y-0.5 min-w-0">
-                        <div className="text-xs truncate flex items-center gap-1 text-[#1DB954] font-medium">
-                          <Music size={11} className="shrink-0" />
-                          <span className="truncate">
-                            Listening to <strong className="font-semibold">{listeningTrack}</strong>
-                          </span>
-                        </div>
-                        {!partner.online && (
-                          <div
-                            data-testid="dm-header-active-status"
-                            className="text-[11px] truncate"
-                            style={{ color: 'var(--studio-ink-muted)' }}
-                          >
-                            {partnerActiveLabel}
-                          </div>
-                        )}
+                      <div className="text-xs truncate flex items-center gap-1 text-[#1DB954] font-medium">
+                        <Music size={11} className="shrink-0" />
+                        <span className="truncate">
+                          Listening to <strong className="font-semibold">{listeningTrack}</strong>
+                        </span>
                       </div>
                     );
                   }
 
                   if (watchingTitle) {
                     return (
-                      <div className="space-y-0.5 min-w-0">
-                        <div
-                          className="text-xs truncate flex items-center gap-1 font-medium"
-                          style={{ color: 'var(--studio-accent)' }}
-                        >
-                          <Tv size={11} className="shrink-0" />
-                          <span className="truncate">
-                            Watching in <strong className="font-semibold">{watchingTitle}</strong>
-                          </span>
-                        </div>
-                        {!partner.online && (
-                          <div
-                            data-testid="dm-header-active-status"
-                            className="text-[11px] truncate"
-                            style={{ color: 'var(--studio-ink-muted)' }}
-                          >
-                            {partnerActiveLabel}
-                          </div>
-                        )}
+                      <div
+                        className="text-xs truncate flex items-center gap-1 font-medium"
+                        style={{ color: 'var(--studio-accent)' }}
+                      >
+                        <Tv size={11} className="shrink-0" />
+                        <span className="truncate">
+                          Watching <strong className="font-semibold">{watchingTitle}</strong>
+                        </span>
+                      </div>
+                    );
+                  }
+
+                  if (callLabel) {
+                    return (
+                      <div
+                        className="text-xs truncate flex items-center gap-1 font-medium"
+                        style={{ color: 'var(--studio-online)' }}
+                      >
+                        <Phone size={11} className="shrink-0" />
+                        <span className="truncate">
+                          In <strong className="font-semibold">{callLabel}</strong>
+                        </span>
+                      </div>
+                    );
+                  }
+
+                  if (robloxLabel) {
+                    return (
+                      <div className="text-xs truncate flex items-center gap-1 font-medium text-[#16a34a]">
+                        <Gamepad2 size={11} className="shrink-0" />
+                        <span className="truncate">
+                          Playing <strong className="font-semibold">{robloxLabel}</strong>
+                        </span>
                       </div>
                     );
                   }
@@ -1478,22 +1611,137 @@ export function DirectMessagesView({
                 </button>
               )}
 
-              <button
-                type="button"
-                onClick={() => onToast?.('Voice & video calling coming soon!')}
-                aria-label="Voice call (coming soon)"
-                title="Voice & video calling coming soon"
-                className="p-2 rounded-full border cursor-pointer studio-smooth hover:opacity-80"
-                style={{
-                  borderColor: 'var(--studio-border)',
-                  backgroundColor: 'var(--studio-surface-muted)',
-                  color: 'var(--studio-ink)',
-                }}
-              >
-                <Phone size={15} />
-              </button>
+              {(() => {
+                const inCallWithPartner = Boolean(
+                  activeCall &&
+                    activeCall.kind === 'dm' &&
+                    partner &&
+                    activeCall.partnerHandle?.toLowerCase() === partner.handle.toLowerCase()
+                );
+                return (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!partner) return;
+                        if (inCallWithPartner) {
+                          onExpandCall?.();
+                        } else if (onStartCall) {
+                          onStartCall(partner, { video: false, dmThreadId: activeThread.id });
+                        } else {
+                          onToast?.('Sign in to start a voice call.');
+                        }
+                      }}
+                      aria-label={
+                        inCallWithPartner
+                          ? `Expand voice call with ${partner.name}`
+                          : `Start voice call with ${partner.name}`
+                      }
+                      title={inCallWithPartner ? 'In call — click to expand' : 'Start voice call'}
+                      className="w-9 h-9 rounded-xl border border-b-[2px] flex items-center justify-center cursor-pointer transition-[transform,opacity,background-color] duration-100 hover:opacity-85 active:translate-y-[1px] active:border-b focus-visible:outline-2 focus-visible:outline-offset-2"
+                      style={{
+                        borderColor: inCallWithPartner
+                          ? 'color-mix(in srgb, var(--studio-online) 45%, transparent)'
+                          : 'var(--studio-border)',
+                        borderBottomColor: inCallWithPartner
+                          ? 'color-mix(in srgb, var(--studio-online) 60%, transparent)'
+                          : 'color-mix(in srgb, var(--studio-ink) 18%, var(--studio-border))',
+                        backgroundColor: inCallWithPartner
+                          ? 'color-mix(in srgb, var(--studio-online) 12%, transparent)'
+                          : 'var(--studio-surface-muted)',
+                        color: inCallWithPartner ? 'var(--studio-online)' : 'var(--studio-ink)',
+                        outlineColor: 'var(--studio-accent)',
+                      }}
+                    >
+                      <Phone size={15} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!partner) return;
+                        if (inCallWithPartner) {
+                          onToggleCallCamera?.();
+                        } else if (onStartCall) {
+                          onStartCall(partner, { video: true, dmThreadId: activeThread.id });
+                        } else {
+                          onToast?.('Sign in to start a video call.');
+                        }
+                      }}
+                      aria-label={
+                        inCallWithPartner
+                          ? 'Toggle camera in call'
+                          : `Start video call with ${partner.name}`
+                      }
+                      title={inCallWithPartner ? 'Toggle video' : 'Start video call'}
+                      className="w-9 h-9 rounded-xl border border-b-[2px] flex items-center justify-center cursor-pointer transition-[transform,opacity,background-color] duration-100 hover:opacity-85 active:translate-y-[1px] active:border-b focus-visible:outline-2 focus-visible:outline-offset-2"
+                      style={{
+                        borderColor:
+                          inCallWithPartner && activeCall?.videoEnabled
+                            ? 'color-mix(in srgb, var(--studio-online) 45%, transparent)'
+                            : 'var(--studio-border)',
+                        borderBottomColor:
+                          inCallWithPartner && activeCall?.videoEnabled
+                            ? 'color-mix(in srgb, var(--studio-online) 60%, transparent)'
+                            : 'color-mix(in srgb, var(--studio-ink) 18%, var(--studio-border))',
+                        backgroundColor:
+                          inCallWithPartner && activeCall?.videoEnabled
+                            ? 'color-mix(in srgb, var(--studio-online) 12%, transparent)'
+                            : 'var(--studio-surface-muted)',
+                        color:
+                          inCallWithPartner && activeCall?.videoEnabled
+                            ? 'var(--studio-online)'
+                            : 'var(--studio-ink)',
+                        outlineColor: 'var(--studio-accent)',
+                      }}
+                    >
+                      <Video size={15} />
+                    </button>
+                  </>
+                );
+              })()}
             </div>
           </header>
+
+          {/* Active DM Call Stage */}
+          {activeCall &&
+            activeCall.kind === 'dm' &&
+            activeCall.partnerHandle?.toLowerCase() === partner.handle.toLowerCase() && (
+              <CallStageView
+                call={activeCall}
+                participants={callParticipants}
+                currentUser={
+                  currentUser ?? {
+                    id: currentUserId || 'me',
+                    name: currentUserHandle || 'You',
+                    handle: currentUserHandle || 'me',
+                    avatarColor: '#666159',
+                    avatarInitials: (currentUserHandle || 'ME').slice(0, 2).toUpperCase(),
+                    role: '',
+                    bio: '',
+                    streakDays: 0,
+                    online: true,
+                    statusText: '',
+                    following: false,
+                  }
+                }
+                makersById={makersById}
+                localStream={callLocalStream}
+                screenStream={callScreenStream}
+                remoteStreamsByHandle={callRemoteStreamsByHandle}
+                remoteScreenStreamsByHandle={callRemoteScreenStreamsByHandle}
+                speakingByHandle={callSpeakingByHandle}
+                callDurationSec={callDurationSec}
+                callVolume={callVolume}
+                onChangeCallVolume={onChangeCallVolume}
+                variant="dm-inline"
+                onToggleMute={() => onToggleCallMute?.()}
+                onToggleDeafen={() => onToggleCallDeafen?.()}
+                onToggleCamera={() => onToggleCallCamera?.()}
+                onToggleScreenShare={() => onToggleCallScreenShare?.()}
+                onToggleExpand={() => onExpandCall?.()}
+                onLeave={() => onLeaveCall?.()}
+              />
+            )}
 
           {/* Partner Spotify Now Playing / Listen Together Green Gradient Banner */}
           {showSpotifyBanner && (
@@ -1569,9 +1817,10 @@ export function DirectMessagesView({
               <button
                 type="button"
                 onClick={() => onOpenMaker(partner.id)}
-                className="mt-2 px-3 py-1 rounded-full border text-xs font-semibold cursor-pointer studio-smooth hover:opacity-85"
+                className="mt-2.5 px-3.5 py-1.5 rounded-xl border border-b-[2px] text-xs font-semibold cursor-pointer transition-[transform,opacity] duration-100 hover:opacity-85 active:translate-y-[1px] active:border-b"
                 style={{
                   borderColor: 'var(--studio-border)',
+                  borderBottomColor: 'color-mix(in srgb, var(--studio-ink) 18%, var(--studio-border))',
                   backgroundColor: 'var(--studio-surface-muted)',
                 }}
               >
@@ -1593,8 +1842,10 @@ export function DirectMessagesView({
                   const prevMsg = visibleThreadMessages[idx - 1];
                   const nextMsg = visibleThreadMessages[idx + 1];
                   const prevSameSender =
+                    !prevMsg?.callLog &&
                     (prevMsg?.senderId || '').toLowerCase() === msg.senderId.toLowerCase();
                   const nextSameSender =
+                    !nextMsg?.callLog &&
                     (nextMsg?.senderId || '').toLowerCase() === msg.senderId.toLowerCase();
                   const senderHandle =
                     makersById[msg.senderId]?.handle ||
@@ -1608,6 +1859,7 @@ export function DirectMessagesView({
                   const showSeenBelow =
                     isMe &&
                     !isFailed &&
+                    !msg.callLog &&
                     ((idx === lastSeenOutgoingIdx && msg.seenByPeer) ||
                       (idx === lastOutgoingIdx && latestMsgIsOutgoing && !msg.seenByPeer));
 
@@ -1619,21 +1871,47 @@ export function DirectMessagesView({
                         prevSameSender ? 'rounded-tl-[6px]' : ''
                       } ${nextSameSender || msg.imageUrl || msg.stickerUrl ? 'rounded-bl-[6px]' : ''}`;
 
+                  if (msg.callLog) {
+                    return (
+                      <div key={msg.id} data-msg-id={msg.id} className="w-full">
+                        <DmCallLogCard
+                          log={msg.callLog}
+                          currentUserHandle={meDisplayHandle}
+                          partner={partner}
+                          timestamp={displayTime}
+                          onOpenMaker={onOpenMaker}
+                          onCallBack={
+                            onStartCall
+                              ? (video) =>
+                                  onStartCall(partner, {
+                                    video,
+                                    dmThreadId: activeThread.id,
+                                  })
+                              : undefined
+                          }
+                        />
+                      </div>
+                    );
+                  }
+
                   return (
                     <div
                       key={msg.id}
                       data-msg-id={msg.id}
-                      onDoubleClick={() => {
-                        setReplyTo({
-                          id: msg.id,
-                          author: senderHandle,
-                          body:
-                            msg.text ||
-                            msg.watchInvite?.partyTitle ||
-                            msg.songData?.name ||
-                            (msg.imageUrl ? 'Image attachment' : ''),
-                        });
-                        textInputRef.current?.focus();
+                      onDoubleClick={(e) => {
+                        if ((e.target as HTMLElement).closest('button, a, input, textarea')) return;
+                        triggerHeartReaction(msg.id);
+                      }}
+                      onTouchEnd={(e) => {
+                        if ((e.target as HTMLElement).closest('button, a, input, textarea')) return;
+                        const now = Date.now();
+                        const prev = lastTapRef.current;
+                        if (prev && prev.msgId === msg.id && now - prev.ts < 300) {
+                          lastTapRef.current = null;
+                          triggerHeartReaction(msg.id);
+                        } else {
+                          lastTapRef.current = { msgId: msg.id, ts: now };
+                        }
                       }}
                       className={`group flex flex-col rounded-xl transition-colors ${
                         prevSameSender ? 'mt-[3px]' : idx === 0 ? 'mt-0' : 'mt-3.5'
@@ -1665,10 +1943,19 @@ export function DirectMessagesView({
                         )}
 
                         <div
-                          className={`min-w-0 flex flex-col gap-1 ${
+                          className={`relative min-w-0 flex flex-col gap-1 ${
                             isMe ? 'items-end' : 'items-start'
                           }`}
                         >
+                          {heartBurst?.msgId === msg.id && (
+                            <span
+                              key={heartBurst.nonce}
+                              aria-hidden="true"
+                              className="pointer-events-none absolute left-1/2 top-1/2 z-20 animate-heart-pop drop-shadow-md"
+                            >
+                              <Heart size={34} className="fill-rose-500 text-rose-500" />
+                            </span>
+                          )}
                           {msg.watchInvite ? (
                             <div>
                               {msg.replyTo && (
@@ -1806,6 +2093,17 @@ export function DirectMessagesView({
                           </span>
                         </div>
                       </div>
+
+                      {msg.reactions && msg.reactions.length > 0 && onToggleReaction && (
+                        <MessageReactionsRow
+                          reactions={msg.reactions}
+                          alignRight={isMe}
+                          onToggleReaction={(emoji) =>
+                            onToggleReaction(activeThread.id, msg.id, emoji)
+                          }
+                          className={!isMe ? 'ml-8' : ''}
+                        />
+                      )}
 
                       {isFailed && (
                         <div
@@ -2026,7 +2324,7 @@ export function DirectMessagesView({
             )}
 
             <div
-              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-full border"
+              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-2xl border border-b-[3px] focus-within:border-[var(--studio-accent)] transition-colors"
               style={{
                 backgroundColor: 'var(--studio-surface-muted)',
                 borderColor: 'var(--studio-border)',
@@ -2118,9 +2416,10 @@ export function DirectMessagesView({
                     (!draft.trim() && !selectedSticker && !stagedImageUrl)
                   }
                   aria-label="Send direct message"
-                  className="ml-0.5 sm:ml-1 px-2.5 sm:px-3 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1 studio-smooth cursor-pointer disabled:opacity-40 shrink-0"
+                  className="ml-0.5 sm:ml-1 px-3 sm:px-3.5 py-1.5 rounded-xl border border-b-[2px] text-xs font-semibold inline-flex items-center gap-1 transition-[transform,opacity] duration-100 cursor-pointer active:translate-y-[1px] active:border-b disabled:opacity-40 disabled:active:translate-y-0 shrink-0"
                   style={{
                     backgroundColor: 'var(--studio-accent)',
+                    borderColor: 'color-mix(in srgb, var(--studio-accent) 74%, black)',
                     color: 'var(--studio-accent-ink)',
                   }}
                 >

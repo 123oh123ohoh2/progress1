@@ -10,7 +10,15 @@ export type SoundEffectType =
   | 'dm'
   | 'reaction'
   | 'listen_together'
-  | 'notification';
+  | 'notification'
+  | 'call_join'
+  | 'call_leave'
+  | 'call_ring_in'
+  | 'call_ring_out'
+  | 'call_mute'
+  | 'call_unmute'
+  | 'call_deafen'
+  | 'call_undeafen';
 
 export interface SoundConfig {
   enabled: boolean;
@@ -322,6 +330,66 @@ export function playSound(effect: SoundEffectType, force = false): void {
       });
       break;
     }
+
+    case 'call_join': {
+      // Discord-inspired warm ascending join chime: B4 -> E5 -> G#5
+      playTone({ type: 'triangle', freqStart: 493.88, duration: 0.08, startTime: 0, peakGain: 0.18, filterFreq: 2000 });
+      playTone({ type: 'sine', freqStart: 659.25, duration: 0.12, startTime: 0.065, peakGain: 0.2 });
+      playTone({ type: 'sine', freqStart: 830.61, duration: 0.18, startTime: 0.125, peakGain: 0.16 });
+      break;
+    }
+
+    case 'call_leave': {
+      // Warm descending disconnect chime: E5 -> B4 -> G#4
+      playTone({ type: 'triangle', freqStart: 659.25, duration: 0.075, startTime: 0, peakGain: 0.17, filterFreq: 1800 });
+      playTone({ type: 'sine', freqStart: 493.88, duration: 0.14, startTime: 0.065, peakGain: 0.16 });
+      break;
+    }
+
+    case 'call_ring_in': {
+      // Pleasant melodic Discord-like incoming call ring pulse
+      const notes = [523.25, 659.25, 783.99, 659.25];
+      notes.forEach((freq, idx) => {
+        playTone({
+          type: 'sine',
+          freqStart: freq,
+          duration: 0.16,
+          startTime: idx * 0.11,
+          peakGain: 0.18,
+          filterFreq: 2600,
+        });
+      });
+      break;
+    }
+
+    case 'call_ring_out': {
+      // Soft gentle outgoing ringback tone
+      playTone({ type: 'sine', freqStart: 440, duration: 0.35, startTime: 0, peakGain: 0.09 });
+      playTone({ type: 'sine', freqStart: 554.37, duration: 0.35, startTime: 0, peakGain: 0.07 });
+      break;
+    }
+
+    case 'call_mute': {
+      playTone({ type: 'triangle', freqStart: 520, freqEnd: 340, duration: 0.07, peakGain: 0.16, filterFreq: 1600 });
+      break;
+    }
+
+    case 'call_unmute': {
+      playTone({ type: 'triangle', freqStart: 360, freqEnd: 580, duration: 0.07, peakGain: 0.16, filterFreq: 1900 });
+      break;
+    }
+
+    case 'call_deafen': {
+      playTone({ type: 'sine', freqStart: 480, freqEnd: 290, duration: 0.08, startTime: 0, peakGain: 0.16 });
+      playTone({ type: 'sine', freqStart: 350, freqEnd: 220, duration: 0.09, startTime: 0.055, peakGain: 0.14 });
+      break;
+    }
+
+    case 'call_undeafen': {
+      playTone({ type: 'sine', freqStart: 310, freqEnd: 520, duration: 0.08, startTime: 0, peakGain: 0.16 });
+      playTone({ type: 'sine', freqStart: 460, freqEnd: 680, duration: 0.09, startTime: 0.055, peakGain: 0.14 });
+      break;
+    }
   }
 }
 
@@ -332,3 +400,11 @@ export const playDmSound = () => playSound('dm');
 export const playReactionSound = () => playSound('reaction');
 export const playListenTogetherSound = () => playSound('listen_together');
 export const playNotificationSound = () => playSound('notification');
+export const playCallJoinSound = () => playSound('call_join');
+export const playCallLeaveSound = () => playSound('call_leave');
+export const playCallRingInSound = () => playSound('call_ring_in');
+export const playCallRingOutSound = () => playSound('call_ring_out');
+export const playCallMuteSound = () => playSound('call_mute');
+export const playCallUnmuteSound = () => playSound('call_unmute');
+export const playCallDeafenSound = () => playSound('call_deafen');
+export const playCallUndeafenSound = () => playSound('call_undeafen');

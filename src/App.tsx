@@ -40,13 +40,18 @@ import {
 } from './components/ProfileView';
 import { PublicProfileView } from './components/PublicProfileView';
 import { RightOnlineRail } from './components/RightOnlineRail';
+import { StoryComposerModal } from './components/StoryComposerModal';
+import { StoryViewerModal } from './components/StoryViewerModal';
 import {
   LISTEN_SESSION_CHANGED_EVENT,
   SpotifyListenMiniPlayer,
 } from './components/SpotifyListenMiniPlayer';
+import { CallOverlay } from './components/CallOverlay';
 import { WatchMiniPlayer } from './components/WatchMiniPlayer';
 import { WatchTogetherView } from './components/WatchTogetherView';
+import { useVoiceCall } from './hooks/useVoiceCall';
 import { useWatchParties } from './hooks/useWatchParties';
+import { encodeCallLog, isCallRoomId, resolveCallActivityByHandle } from './utils/callProtocol';
 import { encodeDmGame } from './utils/dmGames';
 import {
   advanceDmStreak,
@@ -69,6 +74,25 @@ import {
   subscribeMoodStatuses,
   type MoodStatusMap,
 } from './utils/moodStatus';
+import {
+  STORY_TTL_MS,
+  STUDIO_STORIES_ROOM,
+  buildFriendsStripOrder,
+  encodePromptConfigEvent,
+  encodeStoryDeleteEvent,
+  encodeStoryEvent,
+  groupStoriesByAuthor,
+  loadDeletedStoryIds,
+  loadGlobalPromptConfig,
+  loadLocalStories,
+  loadViewedStoryIds,
+  reconcilePromptConfigMessages,
+  reconcileStoryMessages,
+  saveGlobalPromptConfig,
+  saveLocalStories,
+  saveViewedStoryIds,
+  type GlobalPromptConfig,
+} from './utils/stories';
 import {
   createChatWebSocket,
   createLiveComment,
@@ -155,7 +179,9 @@ import type {
   NotificationItem,
   ProgressPin,
   SavedBoard,
+  StoryBgPreset,
   StudioPreferences,
+  StudioStory,
   StudioView,
   ThemeId,
   WatchChatMessage,
@@ -163,10 +189,39 @@ import type {
 import {
   countUnreadDirectMessages,
   countUnreadNotifications,
+  getRelationshipStatus,
   togglePinSavedInBoard,
 } from './utils/studioLogic';
 
 const STORAGE_KEY = 'progress_studio_v1_state';
+const PREFS_STORAGE_KEY = 'progress_studio_preferences_v1';
+
+function loadSavedPreferences(fallbackPrefs?: Partial<StudioPreferences>): StudioPreferences {
+  let storedPrefs: Partial<StudioPreferences> = {};
+  try {
+    const raw = window.localStorage.getItem(PREFS_STORAGE_KEY);
+    if (raw) {
+      storedPrefs = JSON.parse(raw) as Partial<StudioPreferences>;
+    }
+  } catch {
+    // Ignore parse error
+  }
+  const globalCfg = loadGlobalPromptConfig();
+  return {
+    ...DEFAULT_PREFERENCES,
+    ...(fallbackPrefs ?? {}),
+    ...storedPrefs,
+    ...(globalCfg && typeof globalCfg.showQAPrompt === 'boolean'
+      ? { showQAPrompt: globalCfg.showQAPrompt }
+      : {}),
+    ...(globalCfg && typeof globalCfg.showPrompt2 === 'boolean'
+      ? { showPrompt2: globalCfg.showPrompt2 }
+      : {}),
+    ...(globalCfg && typeof globalCfg.showPromptBanner === 'boolean'
+      ? { showPromptBanner: globalCfg.showPromptBanner }
+      : {}),
+  };
+}
 
 const GUEST_MAKER: MakerProfile = {
   id: '__guest__',
@@ -211,7 +266,7 @@ function loadInitialState(): PersistedState {
       const newSeedPins = SEED_PINS.filter((p) => !existingPinIds.has(p.id));
 
       return {
-        preferences: { ...DEFAULT_PREFERENCES, ...parsed.preferences },
+        preferences: loadSavedPreferences(parsed.preferences),
         pins: [...cachedPins, ...newSeedPins],
         boards: parsed.boards ?? SEED_BOARDS,
         makers: hydratedMakers,
@@ -227,7 +282,7 @@ function loadInitialState(): PersistedState {
   }
 
   return {
-    preferences: DEFAULT_PREFERENCES,
+    preferences: loadSavedPreferences(),
     pins: SEED_PINS,
     boards: SEED_BOARDS,
     makers: SEED_MAKERS,
@@ -272,6 +327,7 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [activePinId, setActivePinId] = useState<string | null>(null);
   const [activeDmThreadId, setActiveDmThreadId] = useState<string>('');
+  const [selectedVoiceChannelId, setSelectedVoiceChannelId] = useState<string | null>(null);
   const [selectedMakerId, setSelectedMakerId] = useState<string | null>(null);
   const [customizerOpen, setCustomizerOpen] = useState(false);
   const [composerOpen, setComposerOpen] = useState(false);
@@ -286,7 +342,13 @@ export default function App() {
       return true;
     }
   });
+  const desktopRailOpenRef = useRef(desktopRailOpen);
+  desktopRailOpenRef.current = desktopRailOpen;
+  const immersiveAutoHidRailRef = useRef(false);
+  const wasImmersiveViewRef = useRef(false);
+
   const setDesktopRailVisibility = (open: boolean) => {
+    immersiveAutoHidRailRef.current = false;
     setDesktopRailOpen(open);
     try {
       window.localStorage.setItem('studio_online_rail_open', String(open));
@@ -294,6 +356,23 @@ export default function App() {
       // ignore storage errors
     }
   };
+
+  useEffect(() => {
+    const isImmersive =
+      activeView === 'dms' || activeView === 'channels' || activeView === 'watch';
+    if (isImmersive && !wasImmersiveViewRef.current) {
+      if (desktopRailOpenRef.current) {
+        immersiveAutoHidRailRef.current = true;
+        setDesktopRailOpen(false);
+      }
+    } else if (!isImmersive && wasImmersiveViewRef.current) {
+      if (immersiveAutoHidRailRef.current) {
+        immersiveAutoHidRailRef.current = false;
+        setDesktopRailOpen(true);
+      }
+    }
+    wasImmersiveViewRef.current = isImmersive;
+  }, [activeView]);
   const [toastText, setToastText] = useState<string | null>(null);
   const [publicProfileHandle, setPublicProfileHandle] = useState<string | null>(null);
   const [previousView, setPreviousView] = useState<StudioView>('explore');
@@ -355,7 +434,11 @@ export default function App() {
   const [savedLiveUser, setSavedLiveUser] = useState<BackendUser | null>(null);
   const [isDemoMode, setIsDemoMode] = useState<boolean>(false);
   const [liveLoading, setLiveLoading] = useState<boolean>(true);
-  const [liveDailyPrompt, setLiveDailyPrompt] = useState<string | null>(null);
+  const globalPromptConfigRef = useRef<GlobalPromptConfig | null>(loadGlobalPromptConfig());
+  const [liveDailyPrompt, setLiveDailyPrompt] = useState<string | null>(() => {
+    const saved = loadGlobalPromptConfig();
+    return saved?.dailyPrompt !== undefined ? saved.dailyPrompt : null;
+  });
   const [activeLiveChannelId, setActiveLiveChannelId] = useState<string>('global');
   const [activeWatchRoomCode, setActiveWatchRoomCode] = useState<string>(DEFAULT_WATCH_PARTY_CODE);
   const [pendingWatchInviteCode, setPendingWatchInviteCode] = useState<string | null>(null);
@@ -368,6 +451,13 @@ export default function App() {
   const [typingByRoom, setTypingByRoom] = useState<Record<string, string[]>>({});
   const [moodStatuses, setMoodStatuses] = useState<MoodStatusMap>(() => loadMoodStatuses());
   const [moodModalOpen, setMoodModalOpen] = useState(false);
+  const [stories, setStories] = useState<StudioStory[]>(() => loadLocalStories());
+  const deletedStoryIdsRef = useRef<Set<string>>(loadDeletedStoryIds());
+  const [viewedStoryIds, setViewedStoryIds] = useState<Record<string, number>>(() =>
+    loadViewedStoryIds()
+  );
+  const [storyComposerOpen, setStoryComposerOpen] = useState(false);
+  const [storyViewerAuthor, setStoryViewerAuthor] = useState<string | null>(null);
 
   useEffect(() => {
     const unsub = subscribeMoodStatuses(setMoodStatuses);
@@ -411,6 +501,9 @@ export default function App() {
   const typingTimersRef = useRef<Record<string, number>>({});
   const lastTypingSentRef = useRef<number>(0);
   const watchIngestRef = useRef<(msg: BackendChatMessage) => boolean>(() => false);
+  const callIngestRef = useRef<(msg: BackendChatMessage) => boolean>(() => false);
+  const openDmRef = useRef<(makerId: string) => void>(() => {});
+  const emitCallLogRef = useRef<(log: import('./types/studio').CallLogData, partnerHandle: string) => void>(() => {});
 
   const quickReceiptTimersRef = useRef<Record<string, number[]>>({});
   const realtimeOnlineUntilRef = useRef<Record<string, number>>({});
@@ -799,6 +892,15 @@ export default function App() {
     notifications,
   ]);
 
+  // Always persist UI & prompt preferences across refreshes (both live & demo)
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(preferences));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [preferences]);
+
   // Apply active theme + custom accent color
   useEffect(() => {
     const root = document.documentElement;
@@ -869,7 +971,7 @@ export default function App() {
   const hydrateLiveWorkspace = useCallback(async (user: BackendUser) => {
     const data = await fetchLiveWorkspace(user.username);
 
-    if (data.dailyPrompt) {
+    if (data.dailyPrompt && globalPromptConfigRef.current?.dailyPrompt === undefined) {
       setLiveDailyPrompt(data.dailyPrompt);
     }
 
@@ -997,7 +1099,9 @@ export default function App() {
     try {
       const data = await fetchPublicWorkspace();
 
-      setLiveDailyPrompt(data.dailyPrompt ?? null);
+      if (globalPromptConfigRef.current?.dailyPrompt === undefined) {
+        setLiveDailyPrompt(data.dailyPrompt ?? null);
+      }
 
       const lastActiveMap = data.lastActiveMap ?? {};
       const findMappedLastActive = (username: string) => {
@@ -1043,7 +1147,7 @@ export default function App() {
       void fetchPublicWorkspace().then((data) => {
         if (liveUserRef.current) return;
         applyOnlinePresenceSnapshot(data.statuses ?? {}, data.lastActiveMap ?? {});
-        if (data.dailyPrompt) {
+        if (data.dailyPrompt && globalPromptConfigRef.current?.dailyPrompt === undefined) {
           setLiveDailyPrompt(data.dailyPrompt);
         }
       });
@@ -1379,6 +1483,38 @@ export default function App() {
           (msg.room.startsWith('watch:') || msg.room === WATCH_LOBBY_ROOM)
         ) {
           watchIngestRef.current(msg);
+        } else if (msg.room === STUDIO_STORIES_ROOM) {
+          setStories((prev) => {
+            const res = reconcileStoryMessages(prev, deletedStoryIdsRef.current, [msg]);
+            deletedStoryIdsRef.current = res.deletedIds;
+            saveLocalStories(res.stories, res.deletedIds);
+            return res.stories;
+          });
+          const nextPromptCfg = reconcilePromptConfigMessages(globalPromptConfigRef.current, [msg]);
+          if (
+            nextPromptCfg &&
+            nextPromptCfg.updatedAtMs > (globalPromptConfigRef.current?.updatedAtMs ?? 0)
+          ) {
+            globalPromptConfigRef.current = nextPromptCfg;
+            saveGlobalPromptConfig(nextPromptCfg);
+            if (nextPromptCfg.dailyPrompt !== undefined) {
+              setLiveDailyPrompt(nextPromptCfg.dailyPrompt);
+            }
+            setPreferences((prev) => ({
+              ...prev,
+              ...(typeof nextPromptCfg.showQAPrompt === 'boolean'
+                ? { showQAPrompt: nextPromptCfg.showQAPrompt }
+                : {}),
+              ...(typeof nextPromptCfg.showPrompt2 === 'boolean'
+                ? { showPrompt2: nextPromptCfg.showPrompt2 }
+                : {}),
+              ...(typeof nextPromptCfg.showPromptBanner === 'boolean'
+                ? { showPromptBanner: nextPromptCfg.showPromptBanner }
+                : {}),
+            }));
+          }
+        } else if (msg.room && isCallRoomId(msg.room)) {
+          callIngestRef.current(msg);
         } else {
           const mappedMsg = mapBackendMessageToChannelMessage(msg, username);
           const isSelf = username
@@ -1430,6 +1566,20 @@ export default function App() {
             m.id === msgId ? { ...m, reactions: mappedReactions } : m
           )
         );
+        setDmThreads((prev) => {
+          let touched = false;
+          const next = prev.map((t) => {
+            if (!t.messages.some((m) => m.id === msgId)) return t;
+            touched = true;
+            return {
+              ...t,
+              messages: t.messages.map((m) =>
+                m.id === msgId ? { ...m, reactions: mappedReactions } : m
+              ),
+            };
+          });
+          return touched ? next : prev;
+        });
       }
     });
 
@@ -1867,6 +2017,26 @@ export default function App() {
   });
   watchIngestRef.current = watchParties.ingestBackendWatchMessage;
 
+  const voiceCall = useVoiceCall({
+    currentUser: me,
+    liveUser,
+    onToast: showToast,
+    onNavigateToCall: (call) => {
+      if (call.kind === 'voice') {
+        setSelectedVoiceChannelId(call.voiceChannelId || call.callId);
+        setActiveView('channels');
+      } else if (call.partnerHandle) {
+        openDmRef.current(call.partnerHandle);
+      } else {
+        setActiveView('dms');
+      }
+    },
+    onEmitCallLog: (log, partnerHandle) => {
+      emitCallLogRef.current(log, partnerHandle);
+    },
+  });
+  callIngestRef.current = voiceCall.ingestBackendCallMessage;
+
   useEffect(() => {
     if (activeView === 'watch') {
       setWatchPopoutEligible(true);
@@ -1889,22 +2059,31 @@ export default function App() {
       currentUserHandle: me.handle,
       isCurrentUserWatchingActiveParty: activeView === 'watch' || watchPopoutEligible,
     });
+    const callByHandle = resolveCallActivityByHandle({
+      participantsByCallId: voiceCall.participantsByCallId,
+      metaByCallId: voiceCall.metaByCallId,
+    });
 
-    if (byHandle.size === 0) return enrichedMakers;
+    if (byHandle.size === 0 && callByHandle.size === 0) return enrichedMakers;
     return enrichedMakers.map((m) => {
-      const watchActivity = byHandle.get(m.handle.toLowerCase());
-      if (!watchActivity) return m;
+      const key = m.handle.toLowerCase();
+      const watchActivity = byHandle.get(key);
+      const callActivity = callByHandle.get(key);
+      if (!watchActivity && !callActivity) return m;
       return {
         ...m,
         online: true,
         presenceState: m.presenceState === 'offline' ? 'online' : m.presenceState,
-        watchActivity,
+        ...(watchActivity ? { watchActivity } : {}),
+        ...(callActivity ? { callActivity } : {}),
       };
     });
   }, [
     enrichedMakers,
     watchParties.parties,
     watchParties.participantsByRoom,
+    voiceCall.participantsByCallId,
+    voiceCall.metaByCallId,
     activeView,
     watchPopoutEligible,
     activeWatchParty,
@@ -1915,6 +2094,138 @@ export default function App() {
     () => Object.fromEntries(makersWithWatchActivity.map((m) => [m.id, m])),
     [makersWithWatchActivity]
   );
+
+  const makersWithActivityByHandle = useMemo(
+    () =>
+      Object.fromEntries(
+        makersWithWatchActivity.map((m) => [m.handle.trim().toLowerCase(), m])
+      ),
+    [makersWithWatchActivity]
+  );
+
+  const storiesByHandle = useMemo(() => groupStoriesByAuthor(stories), [stories]);
+
+  const storyViewerAuthorsOrder = useMemo(() => {
+    const order: string[] = [];
+    const myKey = me.handle.trim().toLowerCase();
+    if ((storiesByHandle.get(myKey)?.length ?? 0) > 0) {
+      order.push(me.handle);
+    }
+    const orderedFriends = buildFriendsStripOrder(
+      makersWithWatchActivity,
+      me,
+      storiesByHandle,
+      viewedStoryIds
+    );
+    for (const f of orderedFriends) {
+      if ((storiesByHandle.get(f.handle.trim().toLowerCase())?.length ?? 0) > 0) {
+        order.push(f.handle);
+      }
+    }
+    return order;
+  }, [me, makersWithWatchActivity, storiesByHandle, viewedStoryIds]);
+
+  useEffect(() => {
+    setViewedStoryIds(loadViewedStoryIds(me.handle));
+  }, [me.handle]);
+
+  useEffect(() => {
+    saveLocalStories(stories, deletedStoryIdsRef.current);
+  }, [stories]);
+
+  useEffect(() => {
+    if (!liveUser) return;
+    let cancelled = false;
+    const syncStoriesFromRoom = async () => {
+      if (cancelled) return;
+      const msgs = await fetchRoomMessages(STUDIO_STORIES_ROOM, 100).catch(() => null);
+      if (cancelled || !msgs) return;
+      setStories((prev) => {
+        const res = reconcileStoryMessages(prev, deletedStoryIdsRef.current, msgs);
+        deletedStoryIdsRef.current = res.deletedIds;
+        saveLocalStories(res.stories, res.deletedIds);
+        return res.stories;
+      });
+      const nextPromptCfg = reconcilePromptConfigMessages(globalPromptConfigRef.current, msgs);
+      if (
+        nextPromptCfg &&
+        nextPromptCfg.updatedAtMs >= (globalPromptConfigRef.current?.updatedAtMs ?? 0)
+      ) {
+        globalPromptConfigRef.current = nextPromptCfg;
+        saveGlobalPromptConfig(nextPromptCfg);
+        if (nextPromptCfg.dailyPrompt !== undefined) {
+          setLiveDailyPrompt(nextPromptCfg.dailyPrompt);
+        }
+        setPreferences((prev) => ({
+          ...prev,
+          ...(typeof nextPromptCfg.showQAPrompt === 'boolean'
+            ? { showQAPrompt: nextPromptCfg.showQAPrompt }
+            : {}),
+          ...(typeof nextPromptCfg.showPrompt2 === 'boolean'
+            ? { showPrompt2: nextPromptCfg.showPrompt2 }
+            : {}),
+          ...(typeof nextPromptCfg.showPromptBanner === 'boolean'
+            ? { showPromptBanner: nextPromptCfg.showPromptBanner }
+            : {}),
+        }));
+      }
+    };
+    void syncStoriesFromRoom();
+    const timer = window.setInterval(() => {
+      if (!document.hidden) {
+        void syncStoriesFromRoom();
+      }
+    }, 30_000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [liveUser?.username]);
+
+  const activeDmThread = useMemo(
+    () =>
+      dmThreads.find(
+        (t) => t.id.toLowerCase() === effectiveActiveDmThreadId.toLowerCase()
+      ) ?? null,
+    [dmThreads, effectiveActiveDmThreadId]
+  );
+
+  const activeDmPartnerHandle = useMemo(() => {
+    if (!activeDmThread) return null;
+    const partner = activeDmThread.participantId;
+    if (!partner) return null;
+    return makersWithActivityById[partner]?.handle ?? partner;
+  }, [activeDmThread, makersWithActivityById]);
+
+  const activeCallParticipants = useMemo(() => {
+    if (!voiceCall.activeCall) return [];
+    return voiceCall.participantsByCallId[voiceCall.activeCall.callId] ?? [];
+  }, [voiceCall.activeCall, voiceCall.participantsByCallId]);
+
+  const isViewingCallInline = Boolean(
+    voiceCall.activeCall &&
+      ((activeView === 'dms' &&
+        voiceCall.activeCall.kind === 'dm' &&
+        activeDmPartnerHandle &&
+        voiceCall.activeCall.partnerHandle?.toLowerCase() ===
+          activeDmPartnerHandle.toLowerCase()) ||
+        (activeView === 'channels' &&
+          voiceCall.activeCall.kind === 'voice' &&
+          selectedVoiceChannelId === voiceCall.activeCall.callId))
+  );
+
+  const handleOpenActiveCall = useCallback(() => {
+    const call = voiceCall.activeCall;
+    if (!call) return;
+    if (call.kind === 'voice') {
+      setSelectedVoiceChannelId(call.voiceChannelId || call.callId);
+      setActiveView('channels');
+    } else if (call.partnerHandle) {
+      openDmRef.current(call.partnerHandle);
+    } else {
+      setActiveView('dms');
+    }
+  }, [voiceCall.activeCall]);
 
   const showWatchPopout = Boolean(
     watchPopoutEligible &&
@@ -1944,7 +2255,7 @@ export default function App() {
         sessions.find(
           (s) =>
             s.hostUsername.toLowerCase() === myLower ||
-            s.participants.some((p) => p.toLowerCase() === myLower)
+            (s.participants ?? []).some((p) => p.toLowerCase() === myLower)
         ) ?? null;
       setActiveListenSession(mine);
     };
@@ -2195,15 +2506,20 @@ export default function App() {
     if (!target) return;
     const wasFollowing = Boolean(target.following);
     const nextFollowing = !wasFollowing;
+    const prevRel = getRelationshipStatus(me, target);
     const myHandle = me.handle;
+    const myHandleLower = myHandle.toLowerCase();
+    const targetHandleLower = target.handle.toLowerCase();
 
     setMakers((prev) =>
       prev.map((m) => {
         if (m.id === target.id) {
           const existingFollowers = m.followers ?? [];
           const nextFollowers = nextFollowing
-            ? Array.from(new Set([...existingFollowers, myHandle]))
-            : existingFollowers.filter((h) => h !== myHandle);
+            ? existingFollowers.some((h) => h.toLowerCase() === myHandleLower)
+              ? existingFollowers
+              : [...existingFollowers, myHandle]
+            : existingFollowers.filter((h) => h.toLowerCase() !== myHandleLower);
           const currentCount = m.followersCount ?? existingFollowers.length;
           return {
             ...m,
@@ -2215,8 +2531,10 @@ export default function App() {
         if (m.id === currentUserId) {
           const existingFollowing = m.followingHandles ?? [];
           const nextList = nextFollowing
-            ? Array.from(new Set([...existingFollowing, target.handle]))
-            : existingFollowing.filter((h) => h !== target.handle);
+            ? existingFollowing.some((h) => h.toLowerCase() === targetHandleLower)
+              ? existingFollowing
+              : [...existingFollowing, target.handle]
+            : existingFollowing.filter((h) => h.toLowerCase() !== targetHandleLower);
           const currentCount = m.followingCount ?? existingFollowing.length;
           return {
             ...m,
@@ -2227,6 +2545,9 @@ export default function App() {
         return m;
       })
     );
+    if (nextFollowing && prevRel === 'follows_you') {
+      showToast(`You and @${target.handle} are now friends!`);
+    }
     if (liveUser && target.backendId) {
       await toggleFollowLiveUser(target.backendId, liveUser.id, wasFollowing);
     }
@@ -2244,6 +2565,114 @@ export default function App() {
     setActiveView('public-profile');
     setActivePinId(null);
     setMobileOnlineOpen(false);
+  };
+
+  const handlePublishStory = async (payload: {
+    imageUrl?: string;
+    text?: string;
+    stickerUrl?: string;
+    bgPreset: StoryBgPreset;
+  }) => {
+    if (!requireAuth('post a story')) return;
+    let resolvedImageUrl = payload.imageUrl;
+    if (resolvedImageUrl && resolvedImageUrl.startsWith('data:') && liveUser) {
+      const uploaded = await uploadImageDataUrl(resolvedImageUrl).catch(() => null);
+      if (uploaded) {
+        resolvedImageUrl = uploaded;
+      }
+    }
+    const now = Date.now();
+    const nextStory: StudioStory = {
+      id: `st-${now.toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+      authorHandle: me.handle,
+      authorName: me.name,
+      authorId: me.id,
+      ...(resolvedImageUrl ? { imageUrl: resolvedImageUrl } : {}),
+      ...(payload.text ? { text: payload.text } : {}),
+      ...(payload.stickerUrl ? { stickerUrl: payload.stickerUrl } : {}),
+      bgPreset: payload.bgPreset,
+      createdAtMs: now,
+      expiresAtMs: now + STORY_TTL_MS,
+    };
+    setStories((prev) => {
+      const next = [...prev, nextStory];
+      saveLocalStories(next, deletedStoryIdsRef.current);
+      return next;
+    });
+    if (liveUser) {
+      void sendChatMessageRest({
+        room: STUDIO_STORIES_ROOM,
+        author: liveUser.username,
+        body: encodeStoryEvent(nextStory),
+      }).catch(() => {});
+    }
+    showToast('Added to your story.');
+  };
+
+  const handleDeleteStory = (storyId: string) => {
+    deletedStoryIdsRef.current.add(storyId);
+    setStories((prev) => {
+      const next = prev.filter((s) => s.id !== storyId);
+      saveLocalStories(next, deletedStoryIdsRef.current);
+      return next;
+    });
+    if (liveUser) {
+      void sendChatMessageRest({
+        room: STUDIO_STORIES_ROOM,
+        author: liveUser.username,
+        body: encodeStoryDeleteEvent(storyId),
+      }).catch(() => {});
+    }
+    showToast('Story removed.');
+  };
+
+  const handleMarkStoryViewed = useCallback(
+    (storyId: string) => {
+      setViewedStoryIds((prev) => {
+        if (storyId in prev) return prev;
+        const next = { ...prev, [storyId]: Date.now() };
+        saveViewedStoryIds(next, me.handle);
+        return next;
+      });
+    },
+    [me.handle]
+  );
+
+  const handleReplyToStory = (
+    authorHandle: string,
+    replyText: string,
+    story: StudioStory
+  ) => {
+    if (!requireAuth('reply to stories')) return;
+    const targetMaker = makersWithActivityByHandle[authorHandle.trim().toLowerCase()];
+    const participantKey = targetMaker?.id ?? authorHandle;
+    const roomId = liveUser
+      ? makeDmRoomId(liveUser.username, authorHandle)
+      : dmThreadsRef.current.find(
+          (t) =>
+            t.participantId.toLowerCase() === participantKey.toLowerCase() ||
+            t.participantId.toLowerCase() === authorHandle.toLowerCase()
+        )?.id ?? `dm-${authorHandle}-${Date.now()}`;
+
+    const exists = dmThreadsRef.current.some(
+      (t) => t.id.toLowerCase() === roomId.toLowerCase()
+    );
+    if (!exists) {
+      setDmThreads((prev) => [
+        {
+          id: roomId,
+          participantId: participantKey,
+          unreadCount: 0,
+          messages: [],
+        },
+        ...prev,
+      ]);
+    }
+    const snippet = story.text ? ` ("${story.text.slice(0, 36)}")` : '';
+    void handleSendDm(roomId, {
+      text: `Replied to your story${snippet}: ${replyText}`,
+    });
+    showToast(`Reply sent to @${authorHandle}`);
   };
 
   const handleUpdateMyAvatarSticker = async (stickerUrl: string) => {
@@ -2462,10 +2891,62 @@ export default function App() {
     return true;
   };
 
+  const broadcastGlobalPromptConfig = (patch: Partial<GlobalPromptConfig>) => {
+    const nextCfg: GlobalPromptConfig = {
+      ...(globalPromptConfigRef.current ?? {}),
+      ...patch,
+      updatedAtMs: Date.now(),
+    };
+    globalPromptConfigRef.current = nextCfg;
+    saveGlobalPromptConfig(nextCfg);
+    if (liveUser) {
+      void sendChatMessageRest({
+        room: STUDIO_STORIES_ROOM,
+        author: liveUser.username,
+        body: encodePromptConfigEvent(nextCfg),
+      }).catch(() => {});
+    }
+  };
+
   const handleUpdateDailyPrompt = (prompt: string | null) => {
     if (!requireAuth('update the daily prompt')) return;
     setLiveDailyPrompt(prompt);
+    broadcastGlobalPromptConfig({ dailyPrompt: prompt });
     showToast(prompt ? 'Updated daily prompt' : 'Reset daily prompt to default');
+  };
+
+  const handleUpdatePreferences = (patch: Partial<StudioPreferences>) => {
+    setPreferences((prev) => {
+      const next = { ...prev, ...patch };
+      try {
+        window.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage quota errors
+      }
+      return next;
+    });
+    if (patch.showQAPrompt !== undefined || patch.showPrompt2 !== undefined) {
+      broadcastGlobalPromptConfig({
+        ...(patch.showQAPrompt !== undefined ? { showQAPrompt: patch.showQAPrompt } : {}),
+        ...(patch.showPrompt2 !== undefined ? { showPrompt2: patch.showPrompt2 } : {}),
+        ...(patch.showPromptBanner !== undefined
+          ? { showPromptBanner: patch.showPromptBanner }
+          : {}),
+      });
+      if (patch.showQAPrompt !== undefined) {
+        showToast(
+          patch.showQAPrompt
+            ? 'Q&A enabled for everyone'
+            : 'Q&A disabled for everyone'
+        );
+      } else if (patch.showPrompt2 !== undefined) {
+        showToast(
+          patch.showPrompt2
+            ? 'Watch Together card enabled for everyone'
+            : 'Watch Together card disabled for everyone'
+        );
+      }
+    }
   };
 
   const handleCreateBoard = (name: string, description: string) => {
@@ -2566,6 +3047,9 @@ export default function App() {
     setActiveView('dms');
     setSelectedMakerId(null);
     setMobileOnlineOpen(false);
+  };
+  openDmRef.current = (makerId: string) => {
+    void handleOpenDMWithMaker(makerId);
   };
 
   const handleSelectChannel = async (channelId: string) => {
@@ -2853,6 +3337,35 @@ export default function App() {
     }
   };
 
+  const handleToggleDmReaction = async (
+    threadId: string,
+    messageId: string,
+    emoji: string
+  ) => {
+    playReactionSound();
+    setDmThreads((prev) =>
+      prev.map((t) =>
+        t.id.toLowerCase() === threadId.toLowerCase()
+          ? {
+              ...t,
+              messages: t.messages.map((m) =>
+                m.id === messageId
+                  ? { ...m, reactions: toggleMessageReactionList(m.reactions, emoji) }
+                  : m
+              ),
+            }
+          : t
+      )
+    );
+    if (
+      liveUser &&
+      !messageId.startsWith('opt-') &&
+      !messageId.startsWith('dm-')
+    ) {
+      await reactChatMessage(messageId, emoji);
+    }
+  };
+
   const handleSelectDmThread = async (threadId: string) => {
     setActiveDmThreadId(threadId);
     markActiveDmRead(threadId, true);
@@ -3000,7 +3513,9 @@ export default function App() {
     const user = liveUserRef.current;
     if (!user) return;
     markUserRealtimeOnline(user.username);
-    const body = payload.dmGame
+    const body = payload.callLog
+      ? encodeCallLog(payload.callLog)
+      : payload.dmGame
       ? encodeDmGame(payload.dmGame)
       : payload.watchInvite
       ? encodeWatchInvite(payload.watchInvite)
@@ -3063,9 +3578,11 @@ export default function App() {
               tempId,
             })
           );
-          recordDmStreakForThread(threadId, payload.senderIdOverride ? 'peer' : 'me');
+          if (!payload.callLog) {
+            recordDmStreakForThread(threadId, payload.senderIdOverride ? 'peer' : 'me');
+            playSendSound();
+          }
           scheduleQuickReceiptSync(threadId);
-          playSendSound();
         } else {
           failDmSend(res.error || 'Not sent');
         }
@@ -3141,7 +3658,8 @@ export default function App() {
         payload.songData ||
         payload.gameData ||
         payload.watchInvite ||
-        payload.dmGame
+        payload.dmGame ||
+        payload.callLog
     );
     if (!hasContent) return;
 
@@ -3173,6 +3691,7 @@ export default function App() {
             gameData: payload.gameData,
             watchInvite: payload.watchInvite,
             dmGame: payload.dmGame,
+            callLog: payload.callLog,
           },
         })
       );
@@ -3199,7 +3718,9 @@ export default function App() {
       : undefined;
     const effectiveSenderId = payload.senderIdOverride || me.id;
     const immediatelySeen = Boolean(payload.senderIdOverride || peer?.online);
-    recordDmStreakForThread(threadId, payload.senderIdOverride ? 'peer' : 'me');
+    if (!payload.callLog) {
+      recordDmStreakForThread(threadId, payload.senderIdOverride ? 'peer' : 'me');
+    }
 
     setDmThreads((prev) => {
       const idx = prev.findIndex((t) => t.id.toLowerCase() === threadId.toLowerCase());
@@ -3225,6 +3746,7 @@ export default function App() {
             gameData: payload.gameData,
             watchInvite: payload.watchInvite,
             dmGame: payload.dmGame,
+            callLog: payload.callLog,
             seenByPeer: immediatelySeen,
             seenAt: immediatelySeen ? timeStr : undefined,
             deliveryStatus: 'sent' as const,
@@ -3237,6 +3759,21 @@ export default function App() {
         ? [updated, ...prev.slice(1)]
         : [updated, ...prev.slice(0, idx), ...prev.slice(idx + 1)];
     });
+  };
+
+  emitCallLogRef.current = (log, partnerHandle) => {
+    const partnerLower = partnerHandle.toLowerCase();
+    const targetRoomId = liveUserRef.current
+      ? makeDmRoomId(liveUserRef.current.username, partnerHandle)
+      : undefined;
+    const existing = dmThreadsRef.current.find(
+      (t) =>
+        t.participantId.toLowerCase() === partnerLower ||
+        (targetRoomId && t.id.toLowerCase() === targetRoomId.toLowerCase())
+    );
+    const threadId = existing?.id || targetRoomId;
+    if (!threadId) return;
+    void handleSendDm(threadId, { text: '', callLog: log });
   };
 
   const handleRetryDmMessage = async (threadId: string, messageId: string) => {
@@ -3438,6 +3975,20 @@ export default function App() {
           setMoodStatuses(updated);
           showToast('Mood status cleared.');
         }}
+        activeCall={voiceCall.activeCall}
+        callDurationSec={voiceCall.callDurationSec}
+        onToggleCallMute={voiceCall.toggleMute}
+        onToggleCallDeafen={voiceCall.toggleDeafen}
+        onToggleCallCamera={() => {
+          void voiceCall.toggleCamera();
+        }}
+        onToggleCallScreenShare={() => {
+          void voiceCall.toggleScreenShare();
+        }}
+        onLeaveCall={() => {
+          void voiceCall.leaveCall();
+        }}
+        onOpenActiveCall={handleOpenActiveCall}
       />
 
       {/* Center Workspace */}
@@ -3561,7 +4112,12 @@ export default function App() {
           {activeView === 'explore' && (
             <ExploreFeedView
               pins={pins}
-              makersById={makersById}
+              makersById={makersWithActivityById}
+              makers={makersWithWatchActivity}
+              currentUser={me}
+              stories={stories}
+              viewedStoryIds={viewedStoryIds}
+              canPostStory={!isGuestLive}
               boards={boards}
               activeCategory={activeCategory}
               searchQuery={searchQuery}
@@ -3585,6 +4141,17 @@ export default function App() {
                 setComposerOpen(true);
               }}
               onJoinWatchTogether={() => setActiveView('watch')}
+              onOpenStoryComposer={() => {
+                showToast('Stories are coming soon!');
+              }}
+              onOpenStoryViewer={(handle) => setStoryViewerAuthor(handle)}
+              onOpenOnlineList={() => {
+                if (window.innerWidth >= 1280) {
+                  setDesktopRailVisibility(true);
+                } else {
+                  setMobileOnlineOpen(true);
+                }
+              }}
             />
           )}
 
@@ -3650,7 +4217,7 @@ export default function App() {
               <ChannelsView
                 channels={channels}
                 messages={channelMessages}
-                makersById={makersById}
+                makersById={makersWithActivityById}
                 currentUserId={currentUserId}
                 isLiveSession={Boolean(liveUser)}
                 typingUsers={typingByRoom[activeLiveChannelId] || []}
@@ -3670,6 +4237,36 @@ export default function App() {
                 }}
                 onOpenWatchTogether={() => setActiveView('watch')}
                 onToast={showToast}
+                currentUser={me}
+                activeCall={voiceCall.activeCall}
+                callParticipantsById={voiceCall.participantsByCallId}
+                callLocalStream={voiceCall.localStream}
+                callScreenStream={voiceCall.screenStream}
+                callRemoteStreamsByHandle={voiceCall.remoteStreamsByHandle}
+                callRemoteScreenStreamsByHandle={voiceCall.remoteScreenStreamsByHandle}
+                callSpeakingByHandle={voiceCall.speakingByHandle}
+                callDurationSec={voiceCall.callDurationSec}
+                callVolume={voiceCall.callVolume}
+                onChangeCallVolume={voiceCall.setCallVolume}
+                selectedVoiceChannelId={selectedVoiceChannelId}
+                onSelectVoiceChannel={setSelectedVoiceChannelId}
+                onJoinVoiceChannel={(channelId) => {
+                  if (!requireAuth('join voice channels')) return;
+                  setSelectedVoiceChannelId(channelId);
+                  void voiceCall.joinVoiceChannel(channelId);
+                }}
+                onToggleCallMute={voiceCall.toggleMute}
+                onToggleCallDeafen={voiceCall.toggleDeafen}
+                onToggleCallCamera={() => {
+                  void voiceCall.toggleCamera();
+                }}
+                onToggleCallScreenShare={() => {
+                  void voiceCall.toggleScreenShare();
+                }}
+                onExpandCall={() => voiceCall.setExpandedStageOpen(true)}
+                onLeaveCall={() => {
+                  void voiceCall.leaveCall();
+                }}
               />
             ))}
 
@@ -3702,6 +4299,7 @@ export default function App() {
                 onSendMessage={handleSendDm}
                 onRetryMessage={handleRetryDmMessage}
                 onRemoveFailedMessage={handleRemoveFailedDmMessage}
+                onToggleReaction={handleToggleDmReaction}
                 onTyping={handleSendTyping}
                 onOpenMaker={handleOpenPublicProfile}
                 onPeerLastActive={handlePeerLastActive}
@@ -3715,6 +4313,32 @@ export default function App() {
                   preferences.showMoodStatuses !== false ? () => setMoodModalOpen(true) : undefined
                 }
                 onToast={showToast}
+                activeCall={voiceCall.activeCall}
+                callParticipants={activeCallParticipants}
+                callLocalStream={voiceCall.localStream}
+                callScreenStream={voiceCall.screenStream}
+                callRemoteStreamsByHandle={voiceCall.remoteStreamsByHandle}
+                callRemoteScreenStreamsByHandle={voiceCall.remoteScreenStreamsByHandle}
+                callSpeakingByHandle={voiceCall.speakingByHandle}
+                callDurationSec={voiceCall.callDurationSec}
+                callVolume={voiceCall.callVolume}
+                onChangeCallVolume={voiceCall.setCallVolume}
+                onStartCall={(partner, options) => {
+                  if (!requireAuth('start a call')) return;
+                  void voiceCall.startDmCall(partner, options);
+                }}
+                onToggleCallMute={voiceCall.toggleMute}
+                onToggleCallDeafen={voiceCall.toggleDeafen}
+                onToggleCallCamera={() => {
+                  void voiceCall.toggleCamera();
+                }}
+                onToggleCallScreenShare={() => {
+                  void voiceCall.toggleScreenShare();
+                }}
+                onExpandCall={() => voiceCall.setExpandedStageOpen(true)}
+                onLeaveCall={() => {
+                  void voiceCall.leaveCall();
+                }}
               />
             ))}
 
@@ -3767,9 +4391,7 @@ export default function App() {
               onOpenAuth={() => setAuthModalOpen(true)}
               onSignOut={handleSignOut}
               onUpdateProfile={handleUpdateProfile}
-              onUpdatePreferences={(patch) =>
-                setPreferences((prev) => ({ ...prev, ...patch }))
-              }
+              onUpdatePreferences={handleUpdatePreferences}
               onSelectTheme={handleSelectTheme}
               onDeleteAccount={handleDeleteAccount}
               onUpdateMemberRole={handleUpdateMemberRole}
@@ -3809,6 +4431,7 @@ export default function App() {
       <RightOnlineRail
         makers={makersWithWatchActivity}
         currentUserId={currentUserId}
+        currentUser={me}
         selectedMakerId={selectedMakerId}
         mobileOpen={mobileOnlineOpen}
         desktopOpen={desktopRailOpen}
@@ -3860,9 +4483,9 @@ export default function App() {
         open={customizerOpen}
         preferences={preferences}
         onClose={() => setCustomizerOpen(false)}
-        onUpdate={(patch) => setPreferences((prev) => ({ ...prev, ...patch }))}
+        onUpdate={handleUpdatePreferences}
         onSelectTheme={handleSelectTheme}
-        onReset={() => setPreferences(DEFAULT_PREFERENCES)}
+        onReset={() => handleUpdatePreferences(DEFAULT_PREFERENCES)}
       />
 
       <CommandPalette
@@ -3886,6 +4509,66 @@ export default function App() {
           showToast(mood ? 'Mood status updated.' : 'Mood status cleared.');
         }}
         onClose={() => setMoodModalOpen(false)}
+      />
+
+      <StoryComposerModal
+        open={storyComposerOpen}
+        onClose={() => setStoryComposerOpen(false)}
+        onPublish={handlePublishStory}
+      />
+
+      <StoryViewerModal
+        open={Boolean(storyViewerAuthor)}
+        initialAuthorHandle={storyViewerAuthor}
+        authorHandlesOrder={storyViewerAuthorsOrder}
+        storiesByHandle={storiesByHandle}
+        makersByHandle={makersWithActivityByHandle}
+        currentUser={me}
+        onClose={() => setStoryViewerAuthor(null)}
+        onMarkViewed={handleMarkStoryViewed}
+        onDeleteStory={handleDeleteStory}
+        onReplyToStory={handleReplyToStory}
+        onOpenProfile={handleOpenPublicProfile}
+        onOpenComposer={() => {
+          showToast('Stories are coming soon!');
+        }}
+      />
+
+      {/* Discord-style Voice/Video Call Overlay (audio tracks, incoming ring, PiP, fullscreen stage) */}
+      <CallOverlay
+        activeCall={voiceCall.activeCall}
+        incomingCall={voiceCall.incomingCall}
+        participants={activeCallParticipants}
+        currentUser={me}
+        makersById={makersWithActivityById}
+        localStream={voiceCall.localStream}
+        screenStream={voiceCall.screenStream}
+        remoteStreamsByHandle={voiceCall.remoteStreamsByHandle}
+        remoteScreenStreamsByHandle={voiceCall.remoteScreenStreamsByHandle}
+        speakingByHandle={voiceCall.speakingByHandle}
+        callDurationSec={voiceCall.callDurationSec}
+        callVolume={voiceCall.callVolume}
+        onChangeCallVolume={voiceCall.setCallVolume}
+        expandedStageOpen={voiceCall.expandedStageOpen}
+        isViewingCallInline={isViewingCallInline}
+        rightRailOpen={desktopRailOpen}
+        onAcceptIncoming={(withVideo) => {
+          void voiceCall.acceptIncomingCall(withVideo);
+        }}
+        onDeclineIncoming={voiceCall.declineIncomingCall}
+        onToggleMute={voiceCall.toggleMute}
+        onToggleDeafen={voiceCall.toggleDeafen}
+        onToggleCamera={() => {
+          void voiceCall.toggleCamera();
+        }}
+        onToggleScreenShare={() => {
+          void voiceCall.toggleScreenShare();
+        }}
+        onSetExpanded={voiceCall.setExpandedStageOpen}
+        onLeave={() => {
+          void voiceCall.leaveCall();
+        }}
+        onReturnToCallView={handleOpenActiveCall}
       />
 
       {/* Floating Pop-out Stream Mini-Player */}
@@ -3916,18 +4599,12 @@ export default function App() {
         />
       )}
 
-      {/* Subtle Action Feedback Toast */}
+      {/* Top-Center Action Feedback Toast */}
       {toastText && (
         <div
           role="status"
           aria-live="polite"
-          className={`fixed z-50 px-4 py-2.5 rounded-xl border text-xs font-semibold shadow-lg animate-modal-enter ${
-            showWatchPopout || showListenPopout
-              ? desktopRailOpen
-                ? 'top-20 right-5 xl:right-[236px]'
-                : 'top-20 right-5'
-              : 'bottom-5 right-5'
-          }`}
+          className="fixed top-4 left-1/2 -translate-x-1/2 z-[70] px-4 py-2.5 rounded-xl border text-xs font-semibold shadow-xl max-w-[90vw] text-center animate-modal-enter"
           style={{
             backgroundColor: 'var(--studio-ink)',
             color: 'var(--studio-surface)',

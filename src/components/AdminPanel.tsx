@@ -266,7 +266,7 @@ export function AdminPanel({
             style={{ borderColor: 'var(--studio-border)' }}
           >
             <div className="flex items-center justify-between gap-2">
-              <div className="text-xs font-semibold">Announcement banner</div>
+              <div className="text-xs font-semibold">Daily Prompt & Q&A</div>
               <button
                 type="button"
                 onClick={() =>
@@ -288,8 +288,8 @@ export function AdminPanel({
             </div>
             <p className="text-xs leading-relaxed" style={{ color: 'var(--studio-ink-muted)' }}>
               {dailyPrompt
-                ? `Current prompt: “${dailyPrompt}”`
-                : 'Using the default daily studio prompt on the Explore page.'}
+                ? `Current Q&A prompt: “${dailyPrompt}”`
+                : 'Using the default daily Q&A prompt on the Explore page.'}
             </p>
             <div className="flex flex-wrap gap-2 pt-1">
               <button
@@ -741,6 +741,59 @@ export function AdminPanel({
       {/* DAILY PROMPT */}
       {section === 'prompt' && (
         <div className="space-y-4">
+          <div
+            className="p-4 rounded-xl border space-y-3"
+            style={{ borderColor: 'var(--studio-border)' }}
+          >
+            <div className="text-xs font-semibold">Q&A & Prompt 2 Controls (Turn on/off for everyone)</div>
+            <div className="space-y-2.5 pt-1">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium" style={{ color: 'var(--studio-ink)' }}>Q&A (Prompt 1)</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = preferences.showQAPrompt === false ? true : false;
+                    onUpdatePreferences({ showQAPrompt: next, showPromptBanner: true });
+                  }}
+                  className="px-3 py-1 rounded-lg border text-xs font-medium studio-smooth cursor-pointer whitespace-nowrap"
+                  style={{
+                    borderColor: 'var(--studio-border)',
+                    backgroundColor: preferences.showQAPrompt !== false
+                      ? 'var(--studio-ink)'
+                      : 'transparent',
+                    color: preferences.showQAPrompt !== false
+                      ? 'var(--studio-surface)'
+                      : 'var(--studio-ink)',
+                  }}
+                >
+                  {preferences.showQAPrompt !== false ? 'Enabled for Everyone' : 'Disabled'}
+                </button>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium" style={{ color: 'var(--studio-ink)' }}>Prompt 2 (Watch Together Live)</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = preferences.showPrompt2 === false ? true : false;
+                    onUpdatePreferences({ showPrompt2: next, showPromptBanner: true });
+                  }}
+                  className="px-3 py-1 rounded-lg border text-xs font-medium studio-smooth cursor-pointer whitespace-nowrap"
+                  style={{
+                    borderColor: 'var(--studio-border)',
+                    backgroundColor: preferences.showPrompt2 !== false
+                      ? 'var(--studio-ink)'
+                      : 'transparent',
+                    color: preferences.showPrompt2 !== false
+                      ? 'var(--studio-surface)'
+                      : 'var(--studio-ink)',
+                  }}
+                >
+                  {preferences.showPrompt2 !== false ? 'Enabled for Everyone' : 'Disabled'}
+                </button>
+              </div>
+            </div>
+          </div>
+
           <div className="space-y-1.5">
             <label htmlFor="admin-daily-prompt" className="text-xs font-semibold">
               Daily prompt question
@@ -763,7 +816,7 @@ export function AdminPanel({
               className="flex items-center justify-between text-[11px] font-mono-tabular"
               style={{ color: 'var(--studio-ink-muted)' }}
             >
-              <span>Appears in the Explore announcement banner</span>
+              <span>Appears in the Explore Q&A banner</span>
               <span>{promptDraft.length}/180</span>
             </div>
           </div>

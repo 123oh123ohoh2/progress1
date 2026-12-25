@@ -61,6 +61,7 @@ import {
   normalizeRobloxPresence,
   parseSpotifyEmbed,
 } from '../utils/backendAdapter';
+import { getMutualFriendsHandles } from '../utils/studioLogic';
 import { MakerAvatar } from './MakerAvatar';
 import { PinSpecimenVisual } from './PinSpecimenVisual';
 import { SpotifyGlyph, SpotifyNowPlayingCard } from './SpotifyNowPlayingCard';
@@ -241,7 +242,9 @@ export function ProfileView({
   );
 
   const [avatarPickerOpen, setAvatarPickerOpen] = useState(false);
-  const [followListMode, setFollowListMode] = useState<'followers' | 'following' | null>(null);
+  const [followListMode, setFollowListMode] = useState<
+    'friends' | 'followers' | 'following' | null
+  >(null);
   const [nameVal, setNameVal] = useState(me.name || '');
   const [bioVal, setBioVal] = useState(me.bio || '');
   const [timezoneVal, setTimezoneVal] = useState(me.timezone || 'UTC');
@@ -374,6 +377,10 @@ export function ProfileView({
   const totalLikes = myPins.reduce((acc, p) => acc + p.likes, 0);
   const followersCount = me.followersCount ?? me.followers?.length ?? 0;
   const followingCount = me.followingCount ?? me.followingHandles?.length ?? 0;
+  const friendsHandles = useMemo(
+    () => getMutualFriendsHandles(me, makersById),
+    [me, makersById]
+  );
   const isBetaTester =
     (Array.isArray(me.badges) &&
       (me.badges.includes('tester') || me.badges.includes('beta_access'))) ||
@@ -652,7 +659,9 @@ export function ProfileView({
   };
 
   const followHandlesList =
-    followListMode === 'followers'
+    followListMode === 'friends'
+      ? friendsHandles
+      : followListMode === 'followers'
       ? me.followers || []
       : followListMode === 'following'
       ? me.followingHandles || []
@@ -774,8 +783,20 @@ export function ProfileView({
                   )}
                 </div>
 
-                {/* Follower & Following Counts */}
+                {/* Friends, Follower & Following Counts */}
                 <div className="mt-2.5 flex flex-wrap items-center gap-4 text-xs font-mono-tabular">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setFollowListMode((m) => (m === 'friends' ? null : 'friends'))
+                    }
+                    className="hover:underline cursor-pointer"
+                  >
+                    <strong>{friendsHandles.length}</strong>{' '}
+                    <span style={{ color: 'var(--studio-ink-muted)' }}>
+                      {friendsHandles.length === 1 ? 'friend' : 'friends'}
+                    </span>
+                  </button>
                   <button
                     type="button"
                     onClick={() =>
@@ -878,6 +899,12 @@ export function ProfileView({
             {/* Quick Numbers Summary */}
             <div className="flex flex-wrap items-center gap-5 shrink-0 font-mono-tabular">
               <div>
+                <div className="text-xl font-bold">{friendsHandles.length}</div>
+                <div className="text-xs" style={{ color: 'var(--studio-ink-muted)' }}>
+                  Friends
+                </div>
+              </div>
+              <div>
                 <div className="text-xl font-bold">{followersCount}</div>
                 <div className="text-xs" style={{ color: 'var(--studio-ink-muted)' }}>
                   Followers
@@ -922,8 +949,12 @@ export function ProfileView({
                 <span className="inline-flex items-center gap-1.5">
                   <Users size={13} />
                   <span>
-                    {followListMode === 'followers' ? 'Followers' : 'Following'} (
-                    {followHandlesList.length})
+                    {followListMode === 'friends'
+                      ? 'Friends'
+                      : followListMode === 'followers'
+                      ? 'Followers'
+                      : 'Following'}{' '}
+                    ({followHandlesList.length})
                   </span>
                 </span>
                 <button

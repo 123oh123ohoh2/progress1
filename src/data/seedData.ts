@@ -289,7 +289,7 @@ export const SEED_MAKERS: MakerProfile[] = [
 ];
 
 export const DAILY_PROMPT = {
-  dateLabel: 'Announcement',
+  dateLabel: 'Q&A',
   question: 'What small detail did you simplify today that immediately felt smoother?',
   responsesCount: 48,
 };

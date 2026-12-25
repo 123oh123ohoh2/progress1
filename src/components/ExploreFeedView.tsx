@@ -8,6 +8,7 @@ import type {
   ProgressPin,
   SavedBoard,
   StudioPreferences,
+  StudioStory,
 } from '../types/studio';
 import {
   buildFeedHighlights,
@@ -16,6 +17,7 @@ import {
   interleaveFeedItems,
 } from '../utils/feedHighlights';
 import { filterPins, getMasonryGapClass } from '../utils/studioLogic';
+import { FriendsStoriesStrip } from './FriendsStoriesStrip';
 import { HighlightCard } from './HighlightCard';
 import { PinCard } from './PinCard';
 import { BADGE_DEFINITIONS } from './UserBadges';
@@ -25,6 +27,11 @@ const LIKED_HIGHLIGHTS_KEY = 'progress:liked-highlights:v1';
 interface ExploreFeedViewProps {
   pins: ProgressPin[];
   makersById: Record<string, MakerProfile>;
+  makers: MakerProfile[];
+  currentUser: MakerProfile;
+  stories: StudioStory[];
+  viewedStoryIds: Record<string, number>;
+  canPostStory?: boolean;
   boards: SavedBoard[];
   activeCategory: FeedCategory;
   searchQuery: string;
@@ -40,6 +47,9 @@ interface ExploreFeedViewProps {
   onOpenMaker: (makerId: string) => void;
   onOpenComposer: () => void;
   onJoinWatchTogether: () => void;
+  onOpenStoryComposer: () => void;
+  onOpenStoryViewer: (authorHandle: string) => void;
+  onOpenOnlineList?: () => void;
 }
 
 const CATEGORIES: { id: FeedCategory; label: string }[] = [
@@ -53,6 +63,11 @@ const CATEGORIES: { id: FeedCategory; label: string }[] = [
 export function ExploreFeedView({
   pins,
   makersById,
+  makers,
+  currentUser,
+  stories,
+  viewedStoryIds,
+  canPostStory = true,
   boards,
   activeCategory,
   searchQuery,
@@ -68,6 +83,9 @@ export function ExploreFeedView({
   onOpenMaker,
   onOpenComposer,
   onJoinWatchTogether,
+  onOpenStoryComposer,
+  onOpenStoryViewer,
+  onOpenOnlineList,
 }: ExploreFeedViewProps) {
   const [likedHighlightIds, setLikedHighlightIds] = useState<string[]>(() => {
     try {
@@ -131,103 +149,128 @@ export function ExploreFeedView({
 
   return (
     <div className="space-y-5">
-      {/* Compact Daily Prompt & Live Event Strip (Progressing.online heritage) */}
-      {preferences.showPromptBanner && (
-        <section className="grid grid-cols-1 lg:grid-cols-12 gap-3.5">
-          <div
-            className="lg:col-span-7 rounded-2xl border p-4 flex flex-col justify-between gap-3"
-            style={{
-              backgroundColor: 'var(--studio-surface)',
-              borderColor: 'var(--studio-border)',
-            }}
-          >
-            <div className="flex items-center justify-between gap-2 text-xs">
-              <span
-                className="font-mono-tabular font-medium"
-                style={{ color: 'var(--studio-accent)' }}
-              >
-                {DAILY_PROMPT.dateLabel}
-              </span>
-              <span
-                className="font-mono-tabular"
-                style={{ color: 'var(--studio-ink-muted)' }}
-              >
-                {DAILY_PROMPT.responsesCount} logged today
-              </span>
-            </div>
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex items-center gap-3 min-w-0">
-                <img
-                  src={DAILY_PROMPT_MASCOT}
-                  alt="Announcement companion"
-                  referrerPolicy="no-referrer"
-                  className="w-11 h-11 object-contain shrink-0 sticker-outline-safe hidden sm:block"
-                />
-                <p className="font-display text-base font-semibold tracking-tight leading-snug">
-                  {dailyPromptQuestion || DAILY_PROMPT.question}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={onOpenComposer}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold shrink-0 studio-smooth cursor-pointer whitespace-nowrap"
-                style={{
-                  backgroundColor: 'var(--studio-accent)',
-                  color: 'var(--studio-accent-ink)',
-                }}
-              >
-                <Plus size={14} />
-                <span>Log Answer</span>
-              </button>
-            </div>
-          </div>
+      {/* Roblox Home-style Friends Strip + Instagram Stories Tray */}
+      <FriendsStoriesStrip
+        currentUser={currentUser}
+        makers={makers}
+        stories={stories}
+        viewedStoryIds={viewedStoryIds}
+        canPostStory={canPostStory}
+        onOpenStoryComposer={onOpenStoryComposer}
+        onOpenStoryViewer={onOpenStoryViewer}
+        onOpenMaker={onOpenMaker}
+        onOpenOnlineList={onOpenOnlineList}
+      />
 
-          <div
-            className="lg:col-span-5 rounded-2xl border p-4 flex flex-col justify-between gap-3"
-            style={{
-              backgroundColor: 'var(--studio-surface)',
-              borderColor: 'var(--studio-border)',
-            }}
-          >
-            <div className="flex items-center justify-between gap-2 text-xs">
-              <span className="font-semibold" style={{ color: 'var(--studio-online)' }}>
-                Watch Together Live
-              </span>
-              <span
-                className="font-mono-tabular"
-                style={{ color: 'var(--studio-ink-muted)' }}
-              >
-                {LIVE_EVENT.attendees} watching
-              </span>
-            </div>
-            <div className="flex items-center justify-between gap-3">
-              <div className="min-w-0">
-                <div className="font-display text-sm font-semibold truncate">
-                  {LIVE_EVENT.title}
-                </div>
-                <div
-                  className="text-xs truncate mt-0.5"
+      {/* Q&A & Live Event Strip */}
+      {preferences.showPromptBanner && (preferences.showQAPrompt !== false || preferences.showPrompt2 !== false) ? (
+        <section className="grid grid-cols-1 lg:grid-cols-12 gap-3.5">
+          {preferences.showQAPrompt !== false && (
+            <div
+              className={
+                preferences.showPrompt2 !== false
+                  ? 'lg:col-span-7 rounded-2xl border p-4 flex flex-col justify-between gap-3'
+                  : 'lg:col-span-12 rounded-2xl border p-4 flex flex-col justify-between gap-3'
+              }
+              style={{
+                backgroundColor: 'var(--studio-surface)',
+                borderColor: 'var(--studio-border)',
+              }}
+            >
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span
+                  className="font-mono-tabular font-medium"
+                  style={{ color: 'var(--studio-accent)' }}
+                >
+                  {DAILY_PROMPT.dateLabel}
+                </span>
+                <span
+                  className="font-mono-tabular"
                   style={{ color: 'var(--studio-ink-muted)' }}
                 >
-                  Hosted by {LIVE_EVENT.host}
-                </div>
+                  {DAILY_PROMPT.responsesCount} logged today
+                </span>
               </div>
-              <button
-                type="button"
-                onClick={onJoinWatchTogether}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border shrink-0 studio-smooth cursor-pointer whitespace-nowrap"
-                style={{
-                  borderColor: 'var(--studio-border)',
-                  backgroundColor: 'var(--studio-surface-muted)',
-                }}
-              >
-                <Play size={12} className="fill-current" />
-                <span>Join Room</span>
-              </button>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <img
+                    src={DAILY_PROMPT_MASCOT}
+                    alt="Q&A companion"
+                    referrerPolicy="no-referrer"
+                    className="w-11 h-11 object-contain shrink-0 sticker-outline-safe hidden sm:block"
+                  />
+                  <p className="font-display text-base font-semibold tracking-tight leading-snug">
+                    {dailyPromptQuestion || DAILY_PROMPT.question}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={onOpenComposer}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold shrink-0 studio-smooth cursor-pointer whitespace-nowrap"
+                  style={{
+                    backgroundColor: 'var(--studio-accent)',
+                    color: 'var(--studio-accent-ink)',
+                  }}
+                >
+                  <Plus size={14} />
+                  <span>Log Answer</span>
+                </button>
+              </div>
             </div>
-          </div>
+          )}
+
+          {preferences.showPrompt2 !== false && (
+            <div
+              className={
+                preferences.showQAPrompt !== false
+                  ? 'lg:col-span-5 rounded-2xl border p-4 flex flex-col justify-between gap-3'
+                  : 'lg:col-span-12 rounded-2xl border p-4 flex flex-col justify-between gap-3'
+              }
+              style={{
+                backgroundColor: 'var(--studio-surface)',
+                borderColor: 'var(--studio-border)',
+              }}
+            >
+              <div className="flex items-center justify-between gap-2 text-xs">
+                <span className="font-semibold" style={{ color: 'var(--studio-online)' }}>
+                  Watch Together Live
+                </span>
+                <span
+                  className="font-mono-tabular"
+                  style={{ color: 'var(--studio-ink-muted)' }}
+                >
+                  {LIVE_EVENT.attendees} watching
+                </span>
+              </div>
+              <div className="flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <div className="font-display text-sm font-semibold truncate">
+                    {LIVE_EVENT.title}
+                  </div>
+                  <div
+                    className="text-xs truncate mt-0.5"
+                    style={{ color: 'var(--studio-ink-muted)' }}
+                  >
+                    Hosted by {LIVE_EVENT.host}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={onJoinWatchTogether}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-semibold border shrink-0 studio-smooth cursor-pointer whitespace-nowrap"
+                  style={{
+                    borderColor: 'var(--studio-border)',
+                    backgroundColor: 'var(--studio-surface-muted)',
+                  }}
+                >
+                  <Play size={12} className="fill-current" />
+                  <span>Join Room</span>
+                </button>
+              </div>
+            </div>
+          )}
         </section>
-      )}
+      ) : null}
 
       {/* Filter Tabs + Pinterest Column Density Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3">

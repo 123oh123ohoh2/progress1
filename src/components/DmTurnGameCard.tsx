@@ -139,12 +139,15 @@ export function DmTurnGameCard({
 
   return (
     <div
-      className={`relative mt-1 w-full max-w-[292px] rounded-2xl border overflow-hidden transition-all duration-200 ${
+      className={`relative mt-1 w-full max-w-[296px] rounded-2xl border border-b-[3px] overflow-hidden transition-[transform,opacity,filter] duration-180 ${
         isWaitingTurn ? 'opacity-65 grayscale-[75%]' : ''
       }`}
       style={{
         backgroundColor: 'var(--studio-surface)',
         borderColor: 'var(--studio-border)',
+        borderBottomColor: isMyTurn
+          ? 'color-mix(in srgb, var(--studio-accent) 40%, var(--studio-border))'
+          : 'color-mix(in srgb, var(--studio-ink) 18%, var(--studio-border))',
         color: 'var(--studio-ink)',
       }}
       data-testid={`dm-turn-game-${game.kind}`}
@@ -229,9 +232,10 @@ export function DmTurnGameCard({
                   type="button"
                   disabled={disabled}
                   onClick={openElevator}
-                  className="flex-1 py-1.5 px-2.5 rounded-xl border text-xs font-semibold cursor-pointer hover:opacity-85 studio-smooth"
+                  className="flex-1 py-1.5 px-2.5 rounded-xl border border-b-[2px] text-xs font-semibold cursor-pointer hover:opacity-85 transition-[transform,opacity] duration-100 active:translate-y-[1px] active:border-b"
                   style={{
                     borderColor: 'var(--studio-border)',
+                    borderBottomColor: 'color-mix(in srgb, var(--studio-ink) 20%, var(--studio-border))',
                     backgroundColor: 'var(--studio-surface-muted)',
                   }}
                 >
@@ -242,9 +246,10 @@ export function DmTurnGameCard({
                     type="button"
                     disabled={disabled}
                     onClick={() => onRematch('elevator')}
-                    className="flex-1 py-1.5 px-2.5 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1 cursor-pointer hover:brightness-110 studio-smooth"
+                    className="flex-1 py-1.5 px-2.5 rounded-xl border border-b-[2px] text-xs font-semibold inline-flex items-center justify-center gap-1 cursor-pointer hover:brightness-110 transition-[transform,filter] duration-100 active:translate-y-[1px] active:border-b"
                     style={{
                       backgroundColor: 'var(--studio-accent)',
+                      borderColor: 'color-mix(in srgb, var(--studio-accent) 76%, black)',
                       color: 'var(--studio-accent-ink)',
                     }}
                   >
@@ -258,9 +263,10 @@ export function DmTurnGameCard({
                 type="button"
                 disabled={disabled}
                 onClick={openElevator}
-                className="w-full py-2 px-3 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer hover:brightness-110 studio-smooth shadow-xs"
+                className="w-full py-2 px-3 rounded-xl border border-b-[2px] text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer hover:brightness-110 transition-[transform,filter] duration-100 active:translate-y-[1px] active:border-b"
                 style={{
                   backgroundColor: 'var(--studio-accent)',
+                  borderColor: 'color-mix(in srgb, var(--studio-accent) 76%, black)',
                   color: 'var(--studio-accent-ink)',
                 }}
               >

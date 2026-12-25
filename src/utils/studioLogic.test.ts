@@ -1,14 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  areMutualFriends,
   countUnreadDirectMessages,
   countUnreadNotifications,
   distributeMasonryColumns,
   filterPins,
   filterStickers,
   formatTimecode,
+  getMutualFriendsHandles,
+  getRelationshipStatus,
   isPinSavedAnywhere,
   resolveOnlineRailDisplay,
+  sortMakersFriendsFirst,
   splitOnlineAndOfflineMakers,
   togglePinSavedInBoard,
 } from './studioLogic';
@@ -157,11 +161,13 @@ test('STUDIO_STICKERS contains all 45 distinct stickers and filterStickers filte
 test('resolveOnlineRailDisplay orders mood, activity, and plain-text status cleanly', () => {
   const base: MakerProfile = { ...sampleMakers.m1, statusText: 'online' };
 
-  // 1. Custom mood + listening -> mood with activity icon (icon rendered first in rail)
+  // 1. Custom mood + listening -> mood with Spotify activity first
   const moodAndSpotify = resolveOnlineRailDisplay({
     ...base,
     customMood: { text: 'late night vibes', updatedAt: 100 },
     listeningActivity: { isPlaying: true, trackName: 'Midnight City', artistNames: 'M83' },
+    watchActivity: { partyCode: 'studio-lounge', partyTitle: 'Studio Lounge', isPlaying: true },
+    callActivity: { callId: 'vc-lounge', kind: 'voice', label: 'Lounge' },
   });
   assert.equal(moodAndSpotify.mode, 'mood');
   if (moodAndSpotify.mode === 'mood') {
@@ -169,16 +175,22 @@ test('resolveOnlineRailDisplay orders mood, activity, and plain-text status clea
     assert.equal(moodAndSpotify.activityKind, 'spotify');
   }
 
-  // 2. Activity with generic status -> activity only
+  // 2. Activity with generic status -> Watch beats Call beats Roblox
   const watchOnly = resolveOnlineRailDisplay({
     ...base,
     statusText: 'active now',
-    watchActivity: { partyCode: 'studio-lounge', partyTitle: 'Studio Lounge', isPlaying: false },
+    watchActivity: {
+      partyCode: 'studio-lounge',
+      partyTitle: 'Studio Lounge',
+      mediaTitle: 'Shader Breakdown',
+      isPlaying: false,
+    },
+    callActivity: { callId: 'vc-lounge', kind: 'voice', label: 'Lounge' },
   });
   assert.equal(watchOnly.mode, 'activity');
   if (watchOnly.mode === 'activity') {
     assert.equal(watchOnly.activityKind, 'watch');
-    assert.equal(watchOnly.label, 'Studio Lounge');
+    assert.equal(watchOnly.label, 'Shader Breakdown');
     assert.equal(watchOnly.trailingStatus, undefined);
   }
 
@@ -195,7 +207,20 @@ test('resolveOnlineRailDisplay orders mood, activity, and plain-text status clea
     assert.equal(watchWithStatus.trailingStatus, 'eating ramen');
   }
 
-  // 4. Plain status only
+  // 4. Call activity when not listening or watching
+  const callOnly = resolveOnlineRailDisplay({
+    ...base,
+    statusText: 'active now',
+    callActivity: { callId: 'vc-lounge', kind: 'voice', label: 'Lounge' },
+    robloxActivity: { state: 'in_game', gameName: 'Tower Defense' },
+  });
+  assert.equal(callOnly.mode, 'activity');
+  if (callOnly.mode === 'activity') {
+    assert.equal(callOnly.activityKind, 'call');
+    assert.equal(callOnly.label, 'Lounge');
+  }
+
+  // 5. Plain status only
   const statusOnly = resolveOnlineRailDisplay({
     ...base,
     statusText: 'idle',
@@ -204,3 +229,72 @@ test('resolveOnlineRailDisplay orders mood, activity, and plain-text status clea
   assert.deepEqual(statusOnly, { mode: 'status', label: 'idle' });
 });
 
+test('mutual-follow friendship helpers identify friends, one-way follows, and sort order', () => {
+  const me: MakerProfile = {
+    ...sampleMakers.m1,
+    id: 'me',
+    handle: 'Sleepin',
+    name: 'Sleepin',
+    followers: ['kaelen', 'fan1'],
+    followingHandles: ['Kaelen', 'idol1'],
+    following: false,
+  };
+  const kaelen: MakerProfile = {
+    ...sampleMakers.m1,
+    id: 'kaelen',
+    handle: 'kaelen',
+    following: true,
+    followers: ['sleepin'],
+    followingHandles: ['sleepin'],
+  };
+  const fan: MakerProfile = {
+    ...sampleMakers.m2,
+    id: 'fan1',
+    handle: 'fan1',
+    name: 'Fan One',
+    online: true,
+    following: false,
+    followers: [],
+    followingHandles: ['sleepin'],
+  };
+  const idol: MakerProfile = {
+    ...sampleMakers.m2,
+    id: 'idol1',
+    handle: 'idol1',
+    name: 'Idol One',
+    online: true,
+    following: true,
+    followers: ['sleepin'],
+    followingHandles: [],
+  };
+  const stranger: MakerProfile = {
+    ...sampleMakers.m2,
+    id: 'stranger',
+    handle: 'stranger',
+    name: 'Stranger',
+    following: false,
+    followers: [],
+    followingHandles: [],
+  };
+
+  assert.equal(getRelationshipStatus(me, me), 'self');
+  assert.equal(getRelationshipStatus(me, kaelen), 'friends');
+  assert.equal(getRelationshipStatus(me, fan), 'follows_you');
+  assert.equal(getRelationshipStatus(me, idol), 'following');
+  assert.equal(getRelationshipStatus(me, stranger), 'none');
+
+  assert.equal(areMutualFriends(me, kaelen), true);
+  assert.equal(areMutualFriends(me, fan), false);
+  assert.equal(areMutualFriends(me, idol), false);
+  assert.equal(areMutualFriends(me, me), false);
+
+  const byId = { me, kaelen, fan1: fan, idol1: idol, stranger };
+  assert.deepEqual(getMutualFriendsHandles(me, byId), ['kaelen']);
+  assert.deepEqual(getMutualFriendsHandles(kaelen, byId), ['Sleepin']);
+
+  const sorted = sortMakersFriendsFirst([fan, idol, kaelen, stranger], me);
+  assert.deepEqual(
+    sorted.map((m) => m.id),
+    ['kaelen', 'fan1', 'idol1', 'stranger']
+  );
+});

@@ -22,6 +22,8 @@ export interface StudioPreferences {
   cardRadius: CardRadiusPreset;
   cardDensity: CardDensityPreset;
   showPromptBanner: boolean;
+  showQAPrompt?: boolean;
+  showPrompt2?: boolean;
   showCardCaptions: boolean;
   showMoodStatuses: boolean;
 }
@@ -79,6 +81,13 @@ export interface MakerProfile {
     sourceType?: 'youtube' | 'video' | 'ambient';
     thumbnailUrl?: string;
     isPlaying?: boolean;
+  } | null;
+  callActivity?: {
+    callId: string;
+    kind: CallKind;
+    label: string;
+    isVideo?: boolean;
+    isScreenSharing?: boolean;
   } | null;
   customMood?: CustomMoodStatus | null;
 }
@@ -262,6 +271,7 @@ export interface ChatSendPayload {
   gameData?: ChatGameData;
   watchInvite?: WatchInviteData;
   dmGame?: DmTurnGameState;
+  callLog?: CallLogData;
   senderIdOverride?: string;
 }
 
@@ -278,6 +288,7 @@ export interface ChannelMessage {
   gameData?: ChatGameData;
   watchInvite?: WatchInviteData;
   dmGame?: DmTurnGameState;
+  callLog?: CallLogData;
   codeSnippet?: string;
   createdAt: string;
   deliveryStatus?: 'sending' | 'sent' | 'failed';
@@ -304,6 +315,7 @@ export interface DirectMessage {
   gameData?: ChatGameData;
   watchInvite?: WatchInviteData;
   dmGame?: DmTurnGameState;
+  callLog?: CallLogData;
   seenByPeer?: boolean;
   seenAt?: string;
   deliveryStatus?: 'sending' | 'sent' | 'failed';
@@ -463,6 +475,177 @@ export type WatchProtocolEvent =
       message: WatchChatMessage;
       ts: number;
     };
+
+export type CallKind = 'dm' | 'voice';
+export type CallStatus = 'calling' | 'ringing' | 'connecting' | 'connected' | 'ended';
+
+export interface VoiceChannelDef {
+  id: string;
+  slug: string;
+  name: string;
+  topic: string;
+}
+
+export interface CallParticipant {
+  id: string;
+  name: string;
+  handle: string;
+  muted: boolean;
+  deafened: boolean;
+  videoEnabled: boolean;
+  screenSharing: boolean;
+  screenStreamId?: string;
+  speaking: boolean;
+  lastSeenAt: number;
+}
+
+export interface IncomingCall {
+  callId: string;
+  roomId: string;
+  fromId: string;
+  fromName: string;
+  fromHandle: string;
+  kind: CallKind;
+  video: boolean;
+  label: string;
+  receivedAt: number;
+}
+
+export interface ActiveCallState {
+  callId: string;
+  roomId: string;
+  kind: CallKind;
+  label: string;
+  partnerHandle?: string;
+  partnerName?: string;
+  dmThreadId?: string;
+  voiceChannelId?: string;
+  status: CallStatus;
+  startedAt: number | null;
+  muted: boolean;
+  deafened: boolean;
+  videoEnabled: boolean;
+  screenSharing: boolean;
+  minimized: boolean;
+  mediaNotice?: string | null;
+}
+
+export type CallSignalEvent =
+  | {
+      type: 'invite';
+      eventId: string;
+      callId: string;
+      fromHandle: string;
+      fromName: string;
+      fromId: string;
+      toHandle: string;
+      kind: CallKind;
+      video: boolean;
+      label: string;
+      ts: number;
+    }
+  | {
+      type: 'accept';
+      eventId: string;
+      callId: string;
+      fromHandle: string;
+      fromName: string;
+      ts: number;
+    }
+  | {
+      type: 'decline';
+      eventId: string;
+      callId: string;
+      fromHandle: string;
+      reason?: 'declined' | 'busy' | 'missed';
+      ts: number;
+    }
+  | {
+      type: 'join';
+      eventId: string;
+      callId: string;
+      kind: CallKind;
+      label: string;
+      participant: CallParticipant;
+      ts: number;
+    }
+  | {
+      type: 'state';
+      eventId: string;
+      callId: string;
+      kind: CallKind;
+      label: string;
+      participant: CallParticipant;
+      ts: number;
+    }
+  | {
+      type: 'leave';
+      eventId: string;
+      callId: string;
+      fromHandle: string;
+      ts: number;
+    }
+  | {
+      type: 'offer';
+      eventId: string;
+      callId: string;
+      fromHandle: string;
+      toHandle: string;
+      sdp: { type: 'offer'; sdp: string };
+      ts: number;
+    }
+  | {
+      type: 'answer';
+      eventId: string;
+      callId: string;
+      fromHandle: string;
+      toHandle: string;
+      sdp: { type: 'answer'; sdp: string };
+      ts: number;
+    }
+  | {
+      type: 'ice';
+      eventId: string;
+      callId: string;
+      fromHandle: string;
+      toHandle: string;
+      candidate: {
+        candidate: string;
+        sdpMid?: string | null;
+        sdpMLineIndex?: number | null;
+        usernameFragment?: string | null;
+      };
+      ts: number;
+    };
+
+export type CallLogOutcome = 'missed' | 'declined' | 'cancelled' | 'busy' | 'ended';
+
+export interface CallLogData {
+  callId: string;
+  outcome: CallLogOutcome;
+  video: boolean;
+  callerHandle: string;
+  callerName: string;
+  calleeHandle: string;
+  calleeName: string;
+  durationSec?: number;
+  ts: number;
+}
+
+export type StoryBgPreset = 'sunset' | 'carbon' | 'sage' | 'cobalt' | 'plum';
+
+export interface StudioStory {
+  id: string;
+  authorHandle: string;
+  authorName: string;
+  authorId?: string;
+  imageUrl?: string;
+  text?: string;
+  stickerUrl?: string;
+  bgPreset: StoryBgPreset;
+  createdAtMs: number;
+  expiresAtMs: number;
+}
 
 export interface NotificationItem {
   id: string;

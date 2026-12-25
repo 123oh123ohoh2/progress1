@@ -146,10 +146,11 @@ export function MentionAutocompletePopover({
 
   return (
     <div
-      className="w-full sm:w-72 rounded-2xl border shadow-xl overflow-hidden"
+      className="w-full sm:w-72 rounded-2xl border border-b-[3px] shadow-xl overflow-hidden animate-modal-enter"
       style={{
         backgroundColor: 'var(--studio-surface)',
         borderColor: 'var(--studio-border)',
+        borderBottomColor: 'color-mix(in srgb, var(--studio-ink) 18%, var(--studio-border))',
       }}
       role="listbox"
       aria-label="Mention a maker"
@@ -303,10 +304,11 @@ export function ChatSongCard({ song }: { song: ChatSongData }) {
       href={href}
       target="_blank"
       rel="noopener noreferrer"
-      className="mt-1.5 flex items-center gap-3 p-2.5 rounded-2xl border w-full max-w-xs min-w-0 studio-smooth hover:opacity-95"
+      className="mt-1.5 flex items-center gap-3 p-2.5 rounded-2xl border border-b-[3px] w-full max-w-xs min-w-0 transition-[transform,opacity] duration-120 hover:opacity-95 active:translate-y-[1px] active:border-b"
       style={{
-        backgroundColor: 'var(--studio-surface-muted)',
+        backgroundColor: 'var(--studio-surface)',
         borderColor: 'var(--studio-border)',
+        borderBottomColor: 'color-mix(in srgb, #1DB954 34%, var(--studio-border))',
         color: 'var(--studio-ink)',
       }}
     >
@@ -348,9 +350,10 @@ export function ChatSongCard({ song }: { song: ChatSongData }) {
           type="button"
           onClick={handleTogglePreview}
           aria-label={isPlaying ? 'Pause 30s preview' : 'Play 30s preview'}
-          className="w-8 h-8 rounded-full flex items-center justify-center shrink-0 cursor-pointer studio-smooth"
+          className="w-9 h-9 rounded-xl border border-b-[2px] flex items-center justify-center shrink-0 cursor-pointer transition-[transform,opacity] duration-100 hover:opacity-90 active:translate-y-[1px] active:border-b"
           style={{
             backgroundColor: '#1DB954',
+            borderColor: '#159342',
             color: '#FFFFFF',
           }}
         >
@@ -381,10 +384,11 @@ export function ChatGameCard({
 
   return (
     <div
-      className="mt-1.5 p-3 rounded-2xl border w-full max-w-sm min-w-0 space-y-2.5"
+      className="mt-1.5 p-3.5 rounded-2xl border border-b-[3px] w-full max-w-sm min-w-0 space-y-2.5"
       style={{
-        backgroundColor: 'var(--studio-surface-muted)',
+        backgroundColor: 'var(--studio-surface)',
         borderColor: 'var(--studio-border)',
+        borderBottomColor: 'color-mix(in srgb, var(--studio-ink) 18%, var(--studio-border))',
         color: 'var(--studio-ink)',
       }}
       data-game-id={messageId}
@@ -413,12 +417,15 @@ export function ChatGameCard({
                 key={opt.key}
                 type="button"
                 onClick={() => setSelectedChoice(opt.key)}
-                className="w-full text-left px-3 py-2 rounded-xl border text-xs font-medium studio-smooth cursor-pointer flex items-center justify-between gap-2"
+                className="w-full text-left px-3 py-2 rounded-xl border border-b-[2px] text-xs font-semibold transition-[transform,background-color] duration-100 cursor-pointer active:translate-y-[1px] active:border-b flex items-center justify-between gap-2"
                 style={{
                   borderColor: active ? 'var(--studio-accent)' : 'var(--studio-border)',
+                  borderBottomColor: active
+                    ? 'color-mix(in srgb, var(--studio-accent) 72%, black)'
+                    : 'color-mix(in srgb, var(--studio-ink) 18%, var(--studio-border))',
                   backgroundColor: active
                     ? 'var(--studio-accent)'
-                    : 'var(--studio-surface)',
+                    : 'var(--studio-surface-muted)',
                   color: active ? 'var(--studio-accent-ink)' : 'var(--studio-ink)',
                 }}
               >
@@ -438,10 +445,11 @@ export function ChatGameCard({
                 : 'Add an emoji to the story...'
             )
           }
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold studio-smooth cursor-pointer hover:opacity-90"
+          className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-b-[2px] text-xs font-semibold transition-[transform,opacity] duration-100 cursor-pointer hover:opacity-90 active:translate-y-[1px] active:border-b"
           style={{
             borderColor: 'var(--studio-border)',
-            backgroundColor: 'var(--studio-surface)',
+            borderBottomColor: 'color-mix(in srgb, var(--studio-ink) 20%, var(--studio-border))',
+            backgroundColor: 'var(--studio-surface-muted)',
             color: 'var(--studio-ink)',
           }}
         >
@@ -648,7 +656,7 @@ export function ChatReplyComposerBar({
 }) {
   return (
     <div
-      className="px-3 py-2 rounded-xl border-l-2 border flex items-center justify-between gap-3 text-xs"
+      className="px-3 py-2 rounded-xl border border-b-[2px] border-l-[3px] flex items-center justify-between gap-3 text-xs animate-modal-enter"
       style={{
         backgroundColor: 'var(--studio-surface-muted)',
         borderColor: 'var(--studio-border)',
@@ -750,10 +758,11 @@ export function SpotifySongSearchPopover({
 
   return (
     <div
-      className="w-full sm:w-[360px] rounded-2xl border shadow-xl overflow-hidden"
+      className="w-full sm:w-[360px] rounded-2xl border border-b-[3px] shadow-xl overflow-hidden animate-modal-enter"
       style={{
         backgroundColor: 'var(--studio-surface)',
         borderColor: 'var(--studio-border)',
+        borderBottomColor: 'color-mix(in srgb, var(--studio-ink) 18%, var(--studio-border))',
       }}
     >
       <div
@@ -935,10 +944,13 @@ export function ChatWatchInviteCard({
 
   return (
     <div
-      className="mt-1.5 w-full max-w-[304px] rounded-2xl border overflow-hidden"
+      className="mt-1.5 w-full max-w-[308px] rounded-2xl border border-b-[3px] overflow-hidden"
       style={{
         backgroundColor: 'var(--studio-surface)',
         borderColor: 'var(--studio-border)',
+        borderBottomColor: isEnded
+          ? 'var(--studio-border)'
+          : 'color-mix(in srgb, var(--studio-accent) 34%, var(--studio-border))',
         color: 'var(--studio-ink)',
       }}
       data-testid="watch-invite-card"
@@ -1019,9 +1031,12 @@ export function ChatWatchInviteCard({
           type="button"
           disabled={isEnded || !onJoinWatchParty}
           onClick={() => onJoinWatchParty?.(code)}
-          className="px-3 py-1 rounded-lg text-xs font-semibold studio-smooth cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
+          className="px-3 py-1.5 rounded-xl border border-b-[2px] text-xs font-semibold transition-[transform,opacity] duration-100 cursor-pointer active:translate-y-[1px] active:border-b disabled:opacity-45 disabled:cursor-not-allowed whitespace-nowrap shrink-0"
           style={{
             backgroundColor: isEnded ? 'var(--studio-surface)' : 'var(--studio-accent)',
+            borderColor: isEnded
+              ? 'var(--studio-border)'
+              : 'color-mix(in srgb, var(--studio-accent) 76%, black)',
             color: isEnded ? 'var(--studio-ink-muted)' : 'var(--studio-accent-ink)',
           }}
         >
@@ -1053,10 +1068,11 @@ export function WatchPartyInvitePopover({
 
   return (
     <div
-      className="w-full sm:w-[340px] rounded-2xl border shadow-xl overflow-hidden"
+      className="w-full sm:w-[340px] rounded-2xl border border-b-[3px] shadow-xl overflow-hidden animate-modal-enter"
       style={{
         backgroundColor: 'var(--studio-surface)',
         borderColor: 'var(--studio-border)',
+        borderBottomColor: 'color-mix(in srgb, var(--studio-ink) 18%, var(--studio-border))',
       }}
     >
       <div

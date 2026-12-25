@@ -244,7 +244,7 @@ export function CustomizerDrawer({
           {/* Layout Toggles */}
           <section className="space-y-3 pt-2 border-t" style={{ borderColor: 'var(--studio-border)' }}>
             <label className="flex items-center justify-between gap-3 text-sm cursor-pointer">
-              <span>Show Announcement & Live Event</span>
+              <span>Show Q&A & Live Event</span>
               <input
                 type="checkbox"
                 checked={preferences.showPromptBanner}

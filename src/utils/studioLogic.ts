@@ -175,7 +175,7 @@ export function splitOnlineAndOfflineMakers(makers: MakerProfile[]): {
   return { online, offline };
 }
 
-export type OnlineRailActivityKind = 'watch' | 'spotify' | 'roblox';
+export type OnlineRailActivityKind = 'call' | 'watch' | 'spotify' | 'roblox';
 
 export type OnlineRailDisplay =
   | {
@@ -214,27 +214,22 @@ export function resolveOnlineRailDisplay(maker: MakerProfile): OnlineRailDisplay
   const customPlainStatus = isGenericStatus ? '' : rawStatus;
   const fallbackStatus = isIdle ? 'idle' : customPlainStatus || 'active now';
 
+  const isListening = Boolean(
+    maker.listeningActivity?.isPlaying && maker.listeningActivity.trackName
+  );
   const watch = maker.watchActivity;
-  const isWatching = Boolean(watch && watch.partyCode);
-  const isListening =
-    !isWatching &&
-    Boolean(maker.listeningActivity?.isPlaying && maker.listeningActivity.trackName);
+  const isWatching = !isListening && Boolean(watch && watch.partyCode);
+  const call = maker.callActivity;
+  const isInCall = !isListening && !isWatching && Boolean(call && call.callId);
   const roblox = maker.robloxActivity;
   const isRobloxActive =
-    !isWatching &&
     !isListening &&
+    !isWatching &&
+    !isInCall &&
     Boolean(roblox && (roblox.state === 'in_game' || roblox.state === 'in_studio'));
 
   const activity =
-    isWatching && watch
-      ? {
-          kind: 'watch' as const,
-          label: watch.partyTitle,
-          tooltip: watch.mediaTitle
-            ? `Watching "${watch.mediaTitle}" in ${watch.partyTitle}`
-            : `In Watch Party: ${watch.partyTitle}`,
-        }
-      : isListening && maker.listeningActivity
+    isListening && maker.listeningActivity
       ? {
           kind: 'spotify' as const,
           label: maker.listeningActivity.trackName,
@@ -243,6 +238,24 @@ export function resolveOnlineRailDisplay(maker: MakerProfile): OnlineRailDisplay
               ? ` by ${maker.listeningActivity.artistNames}`
               : ''
           } on Spotify`,
+        }
+      : isWatching && watch
+      ? {
+          kind: 'watch' as const,
+          label: watch.mediaTitle || watch.partyTitle,
+          tooltip: watch.mediaTitle
+            ? `Watching "${watch.mediaTitle}" in ${watch.partyTitle}`
+            : `In Watch Party: ${watch.partyTitle}`,
+        }
+      : isInCall && call
+      ? {
+          kind: 'call' as const,
+          label: call.label,
+          tooltip: call.isScreenSharing
+            ? `Sharing screen in ${call.label}`
+            : call.isVideo
+            ? `In video call: ${call.label}`
+            : `In voice call: ${call.label}`,
         }
       : isRobloxActive
       ? {
@@ -297,3 +310,142 @@ export function resolveOnlineRailDisplay(maker: MakerProfile): OnlineRailDisplay
   };
 }
 
+export type RelationshipStatus =
+  | 'self'
+  | 'friends'
+  | 'following'
+  | 'follows_you'
+  | 'none';
+
+function normalizeHandleKey(handle: string | null | undefined): string {
+  return (handle ?? '').trim().replace(/^@/, '').toLowerCase();
+}
+
+function handleListIncludes(
+  list: string[] | null | undefined,
+  targetHandle: string | null | undefined
+): boolean {
+  const needle = normalizeHandleKey(targetHandle);
+  if (!needle || !Array.isArray(list)) return false;
+  return list.some((entry) => normalizeHandleKey(entry) === needle);
+}
+
+/**
+ * Two users are considered friends when they mutually follow each other.
+ */
+export function areMutualFriends(
+  a: MakerProfile | null | undefined,
+  b: MakerProfile | null | undefined
+): boolean {
+  if (!a || !b) return false;
+  const aKey = normalizeHandleKey(a.handle);
+  const bKey = normalizeHandleKey(b.handle);
+  if (!aKey || !bKey || aKey === bKey) return false;
+
+  const aFollowsB =
+    handleListIncludes(a.followingHandles, b.handle) ||
+    handleListIncludes(b.followers, a.handle);
+  const bFollowsA =
+    handleListIncludes(b.followingHandles, a.handle) ||
+    handleListIncludes(a.followers, b.handle);
+
+  return aFollowsB && bFollowsA;
+}
+
+export function getRelationshipStatus(
+  currentUser: MakerProfile | null | undefined,
+  other: MakerProfile | null | undefined
+): RelationshipStatus {
+  if (!other) return 'none';
+  if (
+    currentUser &&
+    (currentUser.id === other.id ||
+      normalizeHandleKey(currentUser.handle) === normalizeHandleKey(other.handle))
+  ) {
+    return 'self';
+  }
+
+  const iFollowThem =
+    Boolean(other.following) ||
+    handleListIncludes(currentUser?.followingHandles, other.handle) ||
+    handleListIncludes(other.followers, currentUser?.handle);
+
+  const theyFollowMe =
+    handleListIncludes(currentUser?.followers, other.handle) ||
+    handleListIncludes(other.followingHandles, currentUser?.handle);
+
+  if (iFollowThem && theyFollowMe) return 'friends';
+  if (iFollowThem) return 'following';
+  if (theyFollowMe) return 'follows_you';
+  return 'none';
+}
+
+export function getMutualFriendsHandles(
+  user: MakerProfile | null | undefined,
+  makersById?: Record<string, MakerProfile>
+): string[] {
+  if (!user) return [];
+  const selfKey = normalizeHandleKey(user.handle);
+  if (!selfKey) return [];
+
+  const candidateMap = new Map<string, string>();
+  const addCandidate = (raw: string | null | undefined) => {
+    const clean = (raw ?? '').trim().replace(/^@/, '');
+    const key = clean.toLowerCase();
+    if (!key || key === selfKey) return;
+    if (!candidateMap.has(key)) {
+      candidateMap.set(key, clean);
+    }
+  };
+
+  for (const h of user.followingHandles ?? []) addCandidate(h);
+  for (const h of user.followers ?? []) addCandidate(h);
+  if (makersById) {
+    for (const m of Object.values(makersById)) {
+      addCandidate(m.handle);
+    }
+  }
+
+  const lookupByHandle = new Map<string, MakerProfile>();
+  if (makersById) {
+    for (const m of Object.values(makersById)) {
+      const k = normalizeHandleKey(m.handle);
+      if (k && !lookupByHandle.has(k)) {
+        lookupByHandle.set(k, m);
+      }
+    }
+  }
+
+  const friends: string[] = [];
+  for (const [key, displayHandle] of candidateMap.entries()) {
+    const other = lookupByHandle.get(key);
+    const userFollowsOther =
+      handleListIncludes(user.followingHandles, key) ||
+      Boolean(other && handleListIncludes(other.followers, user.handle));
+    const otherFollowsUser =
+      handleListIncludes(user.followers, key) ||
+      Boolean(other && handleListIncludes(other.followingHandles, user.handle));
+    if (userFollowsOther && otherFollowsUser) {
+      friends.push(other?.handle || displayHandle);
+    }
+  }
+
+  return friends;
+}
+
+export function sortMakersFriendsFirst(
+  makers: MakerProfile[],
+  currentUser: MakerProfile | null | undefined
+): MakerProfile[] {
+  if (!currentUser) return makers;
+  const friends: MakerProfile[] = [];
+  const others: MakerProfile[] = [];
+  for (const maker of makers) {
+    if (getRelationshipStatus(currentUser, maker) === 'friends') {
+      friends.push(maker);
+    } else {
+      others.push(maker);
+    }
+  }
+  return [...friends, ...others];
+}

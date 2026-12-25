@@ -8,6 +8,7 @@ import {
   extractBackendLastActive,
   extractStickerFromText,
   formatClockTime,
+  formatCompactRelativeTime,
   formatInstagramLastActive,
   getActiveMentionQuery,
   htmlToReadableText,
@@ -408,6 +409,19 @@ test('formatClockTime converts 24-hour and ISO times into 12-hour AM/PM format',
   assert.equal(formatClockTime('Yesterday'), 'Yesterday');
   assert.equal(formatClockTime('2:09 pm'), '2:09 PM');
   assert.match(formatClockTime('2026-12-18T15:07:00Z'), /^\d{1,2}:07 (AM|PM)$/);
+});
+
+test('formatCompactRelativeTime outputs short Instagram-style row timestamps', () => {
+  const base = Date.parse('2026-12-24T20:00:00Z');
+  assert.equal(formatCompactRelativeTime('2026-12-24T19:59:30Z', base), 'now');
+  assert.equal(formatCompactRelativeTime('2026-12-24T19:55:00Z', base), '5m');
+  assert.equal(formatCompactRelativeTime('2026-12-24T17:00:00Z', base), '3h');
+  assert.equal(formatCompactRelativeTime('2026-12-22T20:00:00Z', base), '2d');
+  assert.equal(formatCompactRelativeTime('2026-12-10T20:00:00Z', base), '2w');
+  assert.equal(formatCompactRelativeTime('2026-10-20T20:00:00Z', base), '2mo');
+  assert.equal(formatCompactRelativeTime('2025-12-01T20:00:00Z', base), '1y');
+  assert.equal(formatCompactRelativeTime('invalid', base), '');
+  assert.equal(formatCompactRelativeTime(undefined, base), '');
 });
 
 test('mapBackendConversationToDmThread resolves seenBy, isRead, readAt, case-insensitive readers, and peerLastReadAt cursor', () => {
