@@ -129,6 +129,11 @@ export interface BackendNotification {
   channel?: string;
   messageId?: string;
   partyCode?: string;
+  badge?: string;
+  badgeId?: string;
+  badgeLabel?: string;
+  badgeName?: string;
+  title?: string;
   body?: string;
   time?: string;
   seen?: boolean;
@@ -744,6 +749,13 @@ export function mapBackendPostToPin(
 
   const aspectChoices: ProgressPin['aspectRatio'][] = ['4/3', '3/4', '1/1', '4/5'];
   const category = normalizeBackendCategory(post.category);
+  const extractedHashtags = extractHashtags(`${post.title || ''} ${note || ''}`);
+  const mergedTags = Array.from(
+    new Set([
+      ...(post.category ? [category] : ['progress']),
+      ...extractedHashtags,
+    ])
+  );
 
   return {
     id: post.id,
@@ -773,7 +785,7 @@ export function mapBackendPostToPin(
     likedByMe,
     saves: existingPin?.saves ?? 0,
     comments: existingPin?.comments ?? [],
-    tags: post.category ? [category] : ['progress'],
+    tags: mergedTags,
   };
 }
 
@@ -1704,9 +1716,12 @@ export function mapBackendNotification(n: BackendNotification): NotificationItem
       ? 'badge'
       : rawType === 'streak'
       ? 'streak'
+      : rawType === 'admin' || rawType === 'announcement' || rawType === 'system'
+      ? 'admin'
       : 'like';
 
   let message = 'interacted with your studio log';
+  let resolvedBadgeLabel: string | undefined;
   if (rawType === 'like') {
     message = `liked your log "${n.postTitle || 'entry'}"`;
   } else if (rawType === 'reply' || rawType === 'comment') {
@@ -1720,18 +1735,46 @@ export function mapBackendNotification(n: BackendNotification): NotificationItem
   } else if (rawType === 'mention' || rawType === 'chat_mention') {
     message = n.body ? `mentioned you: "${n.body}"` : 'mentioned you in chat';
   } else if (rawType === 'badge') {
-    message = 'awarded you a new studio badge';
+    const rawBadge = String(
+      n.badgeLabel || n.badgeName || n.badge || n.badgeId || ''
+    ).trim();
+    const bodyText = String(n.body || '').trim();
+    if (rawBadge) {
+      resolvedBadgeLabel = rawBadge;
+      message = `You've been awarded "${rawBadge}"!`;
+    } else if (bodyText) {
+      const cleaned = bodyText.replace(/^["']|["']$/g, '');
+      resolvedBadgeLabel = cleaned;
+      message = /awarded/i.test(bodyText)
+        ? bodyText
+        : `You've been awarded "${cleaned}"!`;
+    } else {
+      message = 'You\'ve been awarded a new studio badge!';
+    }
   } else if (rawType === 'streak') {
     message = 'celebrated your daily build streak';
   } else if (rawType === 'watch' || rawType === 'watch_party') {
     message = n.body || 'started a Watch Together session';
+  } else if (rawType === 'admin' || rawType === 'announcement' || rawType === 'system') {
+    message = n.title || n.body || 'sent a studio notification';
   }
 
   return {
     id: n.id,
     type,
     actorId: n.actor || 'progress',
+    ...(n.title ? { title: n.title } : {}),
     message,
+    ...((rawType === 'admin' || rawType === 'announcement' || rawType === 'system') &&
+    n.title &&
+    n.body
+      ? { body: n.body }
+      : {}),
+    ...(resolvedBadgeLabel ? { badgeLabel: resolvedBadgeLabel } : {}),
+    isSystem:
+      rawType === 'badge' ||
+      rawType === 'announcement' ||
+      rawType === 'system',
     targetPinId: n.postId || undefined,
     targetRoom: n.room || n.channel || undefined,
     targetMessageId: n.messageId || undefined,
@@ -1896,6 +1939,55 @@ export function parseRichMessageSegments(text: string): RichMessageSegment[] {
   }
 
   return segments;
+}
+
+export function extractHashtags(text: string): string[] {
+  if (!text) return [];
+  const re = /(?:^|[^a-zA-Z0-9_])#([a-zA-Z][a-zA-Z0-9_-]{1,28})/g;
+  const seen = new Set<string>();
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(text)) !== null) {
+    const clean = match[1].toLowerCase();
+    if (!seen.has(clean)) {
+      seen.add(clean);
+    }
+  }
+  return Array.from(seen);
+}
+
+export type RichPostSegment =
+  | RichMessageSegment
+  | { type: 'hashtag'; tag: string };
+
+export function parsePostRichSegments(text: string): RichPostSegment[] {
+  const baseSegments = parseRichMessageSegments(text);
+  const result: RichPostSegment[] = [];
+  const hashRe = /(^|[^a-zA-Z0-9_&#])#([a-zA-Z][a-zA-Z0-9_-]{1,28})/g;
+
+  for (const seg of baseSegments) {
+    if (seg.type !== 'text') {
+      result.push(seg);
+      continue;
+    }
+    let last = 0;
+    let match: RegExpExecArray | null;
+    hashRe.lastIndex = 0;
+    while ((match = hashRe.exec(seg.text)) !== null) {
+      if (match.index > last) {
+        result.push({ type: 'text', text: seg.text.slice(last, match.index) });
+      }
+      if (match[1]) {
+        result.push({ type: 'text', text: match[1] });
+      }
+      result.push({ type: 'hashtag', tag: match[2].toLowerCase() });
+      last = match.index + match[0].length;
+    }
+    if (last < seg.text.length) {
+      result.push({ type: 'text', text: seg.text.slice(last) });
+    }
+  }
+
+  return result;
 }
 
 export function getActiveMentionQuery(

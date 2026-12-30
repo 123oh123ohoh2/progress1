@@ -268,7 +268,6 @@ interface DmListenBannerProps {
 }
 
 export function DmListenBanner({
-  partnerHandle,
   track,
   session,
   currentUsername,
@@ -295,7 +294,7 @@ export function DmListenBanner({
       ? track.durationMs
       : session?.durationMs;
 
-  const { hasProgress, elapsed, duration, pct } = useLiveTrackProgress(
+  const { hasProgress, pct } = useLiveTrackProgress(
     progressMs,
     durationMs,
     track?.fetchedAt,

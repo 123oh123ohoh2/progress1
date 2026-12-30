@@ -1,4 +1,5 @@
 import type { MakerProfile, StoryBgPreset, StudioStory } from '../types/studio';
+import { isAdminProtocolBody } from './adminSuite';
 import { getRelationshipStatus } from './studioLogic';
 
 export const STUDIO_STORIES_ROOM = 'studio-stories';
@@ -68,11 +69,13 @@ export function isStoryProtocolBody(body?: string | null): boolean {
   return (
     body.startsWith(STORY_EVENT_PREFIX) ||
     body.startsWith(STORY_DELETE_PREFIX) ||
-    body.startsWith(PROMPT_CONFIG_PREFIX)
+    body.startsWith(PROMPT_CONFIG_PREFIX) ||
+    isAdminProtocolBody(body)
   );
 }
 
 export interface GlobalPromptConfig {
+  showEvent?: boolean;
   showQAPrompt?: boolean;
   showPrompt2?: boolean;
   showPromptBanner?: boolean;
@@ -104,6 +107,9 @@ export function decodePromptConfigMessage(
         ? fallbackMs
         : Date.now();
     return {
+      ...(typeof parsed.showEvent === 'boolean'
+        ? { showEvent: parsed.showEvent }
+        : {}),
       ...(typeof parsed.showQAPrompt === 'boolean'
         ? { showQAPrompt: parsed.showQAPrompt }
         : {}),

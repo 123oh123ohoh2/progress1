@@ -8,6 +8,7 @@ import {
   buildDmCallId,
   computeAudioLevelRms,
   decodeCallSignal,
+  demuxRemoteMediaTracks,
   describeMediaError,
   encodeCallLog,
   encodeCallSignal,
@@ -266,3 +267,68 @@ test('call-log codec round-trips and builds clear viewer-aware copy', () => {
   assert.equal(getCallLogCopy(ended, 'bob').detail, 'Lasted 02:05');
   assert.equal(getCallLogPreviewText(ended, 'alice'), 'Video call · 02:05');
 });
+
+test('demuxRemoteMediaTracks separates screen share without camera and camera+screen together', () => {
+  // Screen share only (no camera enabled): must route to screenVideo, NOT cameraVideo
+  const screenOnly = demuxRemoteMediaTracks({
+    tracks: [
+      { trackId: 'a1', kind: 'audio', streamId: 'cam-stream', order: 1, ref: 'a1' },
+      { trackId: 'v-scr', kind: 'video', streamId: 'scr-stream', order: 2, ref: 'v-scr' },
+    ],
+    mediaMeta: {
+      screenTrackId: 'v-scr',
+      screenStreamId: 'scr-stream',
+    },
+    participant: {
+      videoEnabled: false,
+      screenSharing: true,
+      screenStreamId: 'scr-stream',
+    },
+  });
+  assert.deepEqual(screenOnly.cameraAudio, ['a1']);
+  assert.deepEqual(screenOnly.cameraVideo, []);
+  assert.deepEqual(screenOnly.screenVideo, ['v-scr']);
+
+  // Both camera and screen share with tab audio: demuxes each cleanly even if IDs arrive alongside offer
+  const both = demuxRemoteMediaTracks({
+    tracks: [
+      { trackId: 'a-mic', kind: 'audio', streamId: 'cam-stream', order: 1, ref: 'a-mic' },
+      { trackId: 'v-cam', kind: 'video', streamId: 'cam-stream', order: 2, ref: 'v-cam' },
+      { trackId: 'a-tab', kind: 'audio', streamId: 'scr-stream', order: 3, ref: 'a-tab' },
+      { trackId: 'v-scr', kind: 'video', streamId: 'scr-stream', order: 4, ref: 'v-scr' },
+    ],
+    mediaMeta: {
+      cameraTrackId: 'v-cam',
+      cameraStreamId: 'cam-stream',
+      screenTrackId: 'v-scr',
+      screenStreamId: 'scr-stream',
+    },
+    participant: {
+      videoEnabled: true,
+      screenSharing: true,
+    },
+  });
+  assert.deepEqual(both.cameraAudio, ['a-mic']);
+  assert.deepEqual(both.cameraVideo, ['v-cam']);
+  assert.deepEqual(both.screenAudio, ['a-tab']);
+  assert.deepEqual(both.screenVideo, ['v-scr']);
+
+  // Offer signal preserves mediaMeta through encode/decode
+  const offerSignal: CallSignalEvent = {
+    type: 'offer',
+    eventId: 'off-1',
+    callId: 'vc-lounge',
+    fromHandle: 'alice',
+    toHandle: 'bob',
+    sdp: { type: 'offer', sdp: 'v=0' },
+    mediaMeta: {
+      cameraTrackId: 'v-cam',
+      cameraStreamId: 'cam-stream',
+      screenTrackId: 'v-scr',
+      screenStreamId: 'scr-stream',
+    },
+    ts: 1700000001000,
+  };
+  assert.deepEqual(decodeCallSignal(encodeCallSignal(offerSignal)), offerSignal);
+});
+

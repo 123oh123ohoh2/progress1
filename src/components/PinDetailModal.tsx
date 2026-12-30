@@ -6,12 +6,14 @@ import {
   type ChangeEvent,
   type ClipboardEvent,
   type FormEvent,
+  type KeyboardEvent,
   type ReactNode,
 } from 'react';
 import {
   Bookmark,
   ChevronLeft,
   ChevronRight,
+  Flag,
   Heart,
   ImagePlus,
   Send,
@@ -21,12 +23,14 @@ import {
 } from 'lucide-react';
 import type { MakerProfile, ProgressPin, SavedBoard } from '../types/studio';
 import {
-  parseRichMessageSegments,
+  getActiveMentionQuery,
+  parsePostRichSegments,
   tokenToStickerUrl,
 } from '../utils/backendAdapter';
 import {
   ChatImageAttachment,
   ChatImageLightbox,
+  MentionAutocompletePopover,
   resizeChatImageToDataUrl,
 } from './ChatMessageMedia';
 import { MakerAvatar } from './MakerAvatar';
@@ -54,14 +58,18 @@ interface PinDetailModalProps {
   onOpenDM: (makerId: string) => void;
   onOpenMaker?: (makerId: string) => void;
   onDeletePin?: (pinId: string) => void;
+  onReportPin?: (pin: ProgressPin) => void;
+  onSelectTopic?: (tag: string) => void;
+  onCommentingChange?: (pinId: string, active: boolean) => void;
 }
 
 function renderTextAndMentions(
   chunk: string,
   keyPrefix: string,
-  onOpenMaker?: (makerId: string) => void
+  onOpenMaker?: (makerId: string) => void,
+  onSelectTopic?: (tag: string) => void
 ): ReactNode[] {
-  return parseRichMessageSegments(chunk).map((seg, idx) => {
+  return parsePostRichSegments(chunk).map((seg, idx) => {
     const key = `${keyPrefix}-${idx}`;
     if (seg.type === 'mention') {
       if (onOpenMaker) {
@@ -80,6 +88,26 @@ function renderTextAndMentions(
       return (
         <span key={key} className="font-medium" style={{ color: 'var(--studio-accent)' }}>
           @{seg.handle}
+        </span>
+      );
+    }
+    if (seg.type === 'hashtag') {
+      if (onSelectTopic) {
+        return (
+          <button
+            key={key}
+            type="button"
+            onClick={() => onSelectTopic(seg.tag)}
+            className="font-mono-tabular font-medium underline-offset-2 hover:underline cursor-pointer"
+            style={{ color: 'var(--studio-accent)' }}
+          >
+            #{seg.tag}
+          </button>
+        );
+      }
+      return (
+        <span key={key} className="font-mono-tabular font-medium" style={{ color: 'var(--studio-accent)' }}>
+          #{seg.tag}
         </span>
       );
     }
@@ -103,7 +131,8 @@ function renderTextAndMentions(
 
 function renderInlineTokens(
   text: string,
-  onOpenMaker?: (makerId: string) => void
+  onOpenMaker?: (makerId: string) => void,
+  onSelectTopic?: (tag: string) => void
 ): ReactNode[] {
   const tokenRe = /:[a-z0-9_]+:/gi;
   const nodes: ReactNode[] = [];
@@ -117,7 +146,8 @@ function renderInlineTokens(
         ...renderTextAndMentions(
           text.slice(lastIndex, match.index),
           `txt-${keyIdx++}`,
-          onOpenMaker
+          onOpenMaker,
+          onSelectTopic
         )
       );
     }
@@ -145,7 +175,8 @@ function renderInlineTokens(
       ...renderTextAndMentions(
         text.slice(lastIndex),
         `txt-${keyIdx++}`,
-        onOpenMaker
+        onOpenMaker,
+        onSelectTopic
       )
     );
   }
@@ -166,25 +197,76 @@ export function PinDetailModal({
   onOpenDM,
   onOpenMaker,
   onDeletePin,
+  onReportPin,
+  onSelectTopic,
+  onCommentingChange,
 }: PinDetailModalProps) {
   const makersList = useMemo(() => Object.values(makersById), [makersById]);
   const [commentText, setCommentText] = useState('');
+  const [commentCursor, setCommentCursor] = useState(0);
+  const [mentionIndex, setMentionIndex] = useState(0);
   const [commentSticker, setCommentSticker] = useState<string | undefined>(undefined);
   const [commentImage, setCommentImage] = useState<string | undefined>(undefined);
   const [imageBusy, setImageBusy] = useState(false);
   const [imageError, setImageError] = useState<string | null>(null);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [selectedBoardId, setSelectedBoardId] = useState(boards[0]?.id ?? '');
+  const [selectedBoardId, setSelectedBoardId] = useState(
+    () => boards.find((b) => b.pinIds.includes(pin.id))?.id ?? boards[0]?.id ?? ''
+  );
   const [activeImageIdx, setActiveImageIdx] = useState(0);
   const [brokenUrls, setBrokenUrls] = useState<Record<string, boolean>>({});
   const [confirmDelete, setConfirmDelete] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const commentInputRef = useRef<HTMLInputElement>(null);
+  const onCommentingChangeRef = useRef(onCommentingChange);
+  onCommentingChangeRef.current = onCommentingChange;
+
+  const isActivelyCommenting = Boolean(
+    commentText.trim() || commentSticker || commentImage
+  );
 
   useEffect(() => {
+    if (!isActivelyCommenting) return;
+    const pinId = pin.id;
+    onCommentingChangeRef.current?.(pinId, true);
+    const heartbeat = window.setInterval(() => {
+      onCommentingChangeRef.current?.(pinId, true);
+    }, 2_500);
+    return () => {
+      window.clearInterval(heartbeat);
+      onCommentingChangeRef.current?.(pinId, false);
+    };
+  }, [pin.id, isActivelyCommenting]);
+
+  const activeMention = useMemo(
+    () => getActiveMentionQuery(commentText, commentCursor),
+    [commentText, commentCursor]
+  );
+
+  const mentionCandidates = useMemo(() => {
+    if (!activeMention || makersList.length === 0) return [];
+    const q = activeMention.query.toLowerCase();
+    return makersList
+      .filter(
+        (m) =>
+          m.handle.toLowerCase().includes(q) || m.name.toLowerCase().includes(q)
+      )
+      .slice(0, 6);
+  }, [activeMention, makersList]);
+
+  useEffect(() => {
+    setMentionIndex(0);
+  }, [activeMention?.query]);
+
+  useEffect(() => {
+    setSelectedBoardId(
+      boards.find((b) => b.pinIds.includes(pin.id))?.id ?? boards[0]?.id ?? ''
+    );
     setActiveImageIdx(0);
     setConfirmDelete(false);
     setCommentText('');
+    setCommentCursor(0);
     setCommentSticker(undefined);
     setCommentImage(undefined);
     setImageError(null);
@@ -242,6 +324,44 @@ export function PinDetailModal({
     }
   };
 
+  const insertMention = (maker: MakerProfile) => {
+    if (!activeMention) return;
+    const before = commentText.slice(0, activeMention.startIndex);
+    const after = commentText.slice(activeMention.endIndex);
+    const insertion = `@${maker.handle} `;
+    const nextText = `${before}${insertion}${after}`;
+    const nextPos = before.length + insertion.length;
+    setCommentText(nextText);
+    setCommentCursor(nextPos);
+    setMentionIndex(0);
+    window.requestAnimationFrame(() => {
+      if (commentInputRef.current) {
+        commentInputRef.current.focus();
+        commentInputRef.current.setSelectionRange(nextPos, nextPos);
+      }
+    });
+  };
+
+  const handleCommentKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (mentionCandidates.length === 0) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      setMentionIndex((idx) => (idx + 1) % mentionCandidates.length);
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      setMentionIndex(
+        (idx) => (idx - 1 + mentionCandidates.length) % mentionCandidates.length
+      );
+    } else if (e.key === 'Enter' || e.key === 'Tab') {
+      e.preventDefault();
+      const target = mentionCandidates[mentionIndex] ?? mentionCandidates[0];
+      if (target) insertMention(target);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      setCommentCursor(0);
+    }
+  };
+
   const handleCommentSubmit = (e: FormEvent) => {
     e.preventDefault();
     if (imageBusy) return;
@@ -249,6 +369,7 @@ export function PinDetailModal({
     if (!trimmed && !commentSticker && !commentImage) return;
     onAddComment(pin.id, trimmed, commentSticker, commentImage);
     setCommentText('');
+    setCommentCursor(0);
     setCommentSticker(undefined);
     setCommentImage(undefined);
     setImageError(null);
@@ -473,6 +594,19 @@ export function PinDetailModal({
                 )
               )}
 
+              {!isOwnPin && onReportPin && (
+                <button
+                  type="button"
+                  onClick={() => onReportPin(pin)}
+                  aria-label="Report entry"
+                  title="Report entry"
+                  className="p-1.5 rounded-lg hover:text-rose-500 studio-smooth cursor-pointer"
+                  style={{ color: 'var(--studio-ink-muted)' }}
+                >
+                  <Flag size={15} />
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={onClose}
@@ -488,16 +622,39 @@ export function PinDetailModal({
           <div className="flex-1 overflow-y-auto studio-scrollbar p-5 space-y-4">
             <div>
               <div
-                className="text-xs font-mono-tabular mb-1.5 capitalize"
+                className="text-xs font-mono-tabular mb-1.5 flex flex-wrap items-center gap-x-2 gap-y-1"
                 style={{ color: 'var(--studio-ink-muted)' }}
               >
-                {pin.category} · {pin.tags.join(' · ')}
+                <span className="capitalize">{pin.category}</span>
+                {pin.tags.map((tag) => (
+                  <span key={tag} className="inline-flex items-center gap-2">
+                    <span aria-hidden="true">·</span>
+                    {onSelectTopic ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSelectTopic(tag);
+                          onClose();
+                        }}
+                        className="hover:underline underline-offset-2 cursor-pointer"
+                        style={{ color: 'var(--studio-ink-muted)' }}
+                      >
+                        #{tag}
+                      </button>
+                    ) : (
+                      <span>#{tag}</span>
+                    )}
+                  </span>
+                ))}
               </div>
               <h2
                 id="pin-modal-title"
                 className="font-display text-xl font-bold leading-snug tracking-tight"
               >
-                {renderInlineTokens(pin.title)}
+                {renderInlineTokens(pin.title, onOpenMaker, (tag) => {
+                  onSelectTopic?.(tag);
+                  onClose();
+                })}
               </h2>
 
               {pin.bodyBlocks && pin.bodyBlocks.length > 0 ? (
@@ -607,7 +764,10 @@ export function PinDetailModal({
                         className="text-sm leading-relaxed whitespace-pre-line"
                         style={{ color: 'var(--studio-ink-muted)' }}
                       >
-                        {renderInlineTokens(block.text)}
+                        {renderInlineTokens(block.text, onOpenMaker, (tag) => {
+                          onSelectTopic?.(tag);
+                          onClose();
+                        })}
                       </p>
                     );
                   })}
@@ -617,70 +777,12 @@ export function PinDetailModal({
                   className="mt-2.5 text-sm leading-relaxed whitespace-pre-line"
                   style={{ color: 'var(--studio-ink-muted)' }}
                 >
-                  {renderInlineTokens(pin.note)}
+                  {renderInlineTokens(pin.note, onOpenMaker, (tag) => {
+                    onSelectTopic?.(tag);
+                    onClose();
+                  })}
                 </p>
               )}
-            </div>
-
-            {/* Save to Board Row */}
-            <div
-              className="p-3 rounded-xl border flex items-center gap-2"
-              style={{
-                borderColor: 'var(--studio-border)',
-                backgroundColor: 'var(--studio-surface-muted)',
-              }}
-            >
-              <select
-                aria-label="Select board to save pin"
-                value={selectedBoardId}
-                onChange={(e) => setSelectedBoardId(e.target.value)}
-                className="flex-1 min-w-0 bg-transparent text-xs font-medium focus:outline-none cursor-pointer"
-              >
-                {boards.map((board) => (
-                  <option
-                    key={board.id}
-                    value={board.id}
-                    style={{ backgroundColor: 'var(--studio-surface)', color: 'var(--studio-ink)' }}
-                  >
-                    {board.name} ({board.pinIds.length})
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                onClick={() => selectedBoardId && onToggleSaveToBoard(selectedBoardId, pin.id)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold studio-smooth cursor-pointer whitespace-nowrap"
-                style={{
-                  backgroundColor: isSavedInSelected
-                    ? 'var(--studio-ink)'
-                    : 'var(--studio-accent)',
-                  color: isSavedInSelected
-                    ? 'var(--studio-surface)'
-                    : 'var(--studio-accent-ink)',
-                }}
-              >
-                <Bookmark size={13} className={isSavedInSelected ? 'fill-current' : ''} />
-                <span>{isSavedInSelected ? 'Saved' : 'Save to Board'}</span>
-              </button>
-            </div>
-
-            {/* Like & Stats Row */}
-            <div className="flex items-center gap-4 text-xs font-mono-tabular">
-              <button
-                type="button"
-                onClick={() => onToggleLike(pin.id)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border studio-smooth cursor-pointer"
-                style={{ borderColor: 'var(--studio-border)' }}
-              >
-                <Heart
-                  size={14}
-                  className={pin.likedByMe ? 'fill-current text-rose-500' : ''}
-                />
-                <span>{pin.likes} likes</span>
-              </button>
-              <span style={{ color: 'var(--studio-ink-muted)' }}>
-                {pin.saves} saves · {pin.comments.length} comments
-              </span>
             </div>
 
             {/* Comments Thread */}
@@ -809,7 +911,10 @@ export function PinDetailModal({
 
                           {comment.text && (
                             <p className="mt-1 text-[13px] leading-relaxed break-words">
-                              {renderInlineTokens(comment.text, onOpenMaker)}
+                              {renderInlineTokens(comment.text, onOpenMaker, (tag) => {
+                                onSelectTopic?.(tag);
+                                onClose();
+                              })}
                             </p>
                           )}
 
@@ -841,6 +946,76 @@ export function PinDetailModal({
             </div>
           </div>
 
+          {/* Pinned Bottom-Left Like & Save Action Bar (Instagram-style) */}
+          <div
+            className="px-4 py-2.5 border-t flex items-center justify-between gap-3 shrink-0"
+            style={{ borderColor: 'var(--studio-border)' }}
+            data-testid="pin-detail-action-bar"
+          >
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => onToggleLike(pin.id)}
+                aria-label={pin.likedByMe ? `Unlike ${pin.title}` : `Like ${pin.title}`}
+                data-testid="pin-detail-like-btn"
+                className="inline-flex items-center gap-1.5 py-1 px-1.5 -ml-1.5 rounded-lg hover:opacity-75 studio-smooth cursor-pointer"
+              >
+                <Heart
+                  size={20}
+                  className={pin.likedByMe ? 'fill-current text-rose-500' : ''}
+                />
+                <span className="text-xs font-semibold font-mono-tabular">
+                  {pin.likes}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const targetBoard = selectedBoardId || boards[0]?.id;
+                  if (targetBoard) onToggleSaveToBoard(targetBoard, pin.id);
+                }}
+                aria-label={isSavedInSelected ? `Saved ${pin.title}` : `Save ${pin.title}`}
+                title={isSavedInSelected ? 'Remove from board' : 'Save to board'}
+                data-testid="pin-detail-save-btn"
+                className="inline-flex items-center justify-center p-1 rounded-lg hover:opacity-75 studio-smooth cursor-pointer"
+                style={{
+                  color: isSavedInSelected ? 'var(--studio-accent)' : 'var(--studio-ink)',
+                }}
+              >
+                <Bookmark size={20} className={isSavedInSelected ? 'fill-current' : ''} />
+              </button>
+            </div>
+
+            <div className="flex items-center gap-2 min-w-0">
+              {boards.length > 0 && (
+                <select
+                  aria-label="Select board to save pin"
+                  value={selectedBoardId}
+                  onChange={(e) => setSelectedBoardId(e.target.value)}
+                  className="max-w-[140px] truncate bg-transparent text-[11px] font-medium focus:outline-none cursor-pointer"
+                  style={{ color: 'var(--studio-ink-muted)' }}
+                >
+                  {boards.map((board) => (
+                    <option
+                      key={board.id}
+                      value={board.id}
+                      style={{ backgroundColor: 'var(--studio-surface)', color: 'var(--studio-ink)' }}
+                    >
+                      {board.name}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <span
+                className="text-[11px] font-mono-tabular shrink-0"
+                style={{ color: 'var(--studio-ink-muted)' }}
+              >
+                {pin.saves} saves
+              </span>
+            </div>
+          </div>
+
           {/* Comment Composer */}
           <form
             onSubmit={handleCommentSubmit}
@@ -866,6 +1041,16 @@ export function PinDetailModal({
                     setCommentSticker(s.url);
                     setPickerOpen(false);
                   }}
+                />
+              </div>
+            )}
+
+            {mentionCandidates.length > 0 && !pickerOpen && (
+              <div className="absolute bottom-full left-3 right-3 sm:right-auto mb-2 z-20">
+                <MentionAutocompletePopover
+                  candidates={mentionCandidates}
+                  selectedIndex={mentionIndex}
+                  onSelect={insertMention}
                 />
               </div>
             )}
@@ -948,11 +1133,22 @@ export function PinDetailModal({
                 <ImagePlus size={16} />
               </button>
               <input
+                ref={commentInputRef}
                 type="text"
                 value={commentText}
-                onChange={(e) => setCommentText(e.target.value)}
+                onChange={(e) => {
+                  setCommentText(e.target.value);
+                  setCommentCursor(e.target.selectionStart ?? e.target.value.length);
+                }}
+                onClick={(e) =>
+                  setCommentCursor(e.currentTarget.selectionStart ?? commentText.length)
+                }
+                onKeyUp={(e) =>
+                  setCommentCursor(e.currentTarget.selectionStart ?? commentText.length)
+                }
+                onKeyDown={handleCommentKeyDown}
                 onPaste={handleCommentPaste}
-                placeholder="Write a comment or paste image..."
+                placeholder="Write a comment, @mention someone, or paste image..."
                 aria-label="Write a comment"
                 className="flex-1 min-w-0 px-3 py-2 rounded-lg text-sm border bg-transparent focus:outline-none"
                 style={{ borderColor: 'var(--studio-border)' }}

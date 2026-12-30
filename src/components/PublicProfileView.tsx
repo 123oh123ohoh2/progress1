@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   ArrowLeft,
   Calendar,
+  Flag,
   Flame,
   Gamepad2,
   MessageSquare,
@@ -51,6 +52,7 @@ interface PublicProfileViewProps {
   onToggleFollow: (makerId: string) => void;
   onStartDM: (makerId: string) => void;
   onOpenPublicProfile: (handle: string) => void;
+  onReportUser?: (maker: MakerProfile) => void;
 }
 
 function formatLastActive(ts?: string): string | null {
@@ -80,6 +82,7 @@ export function PublicProfileView({
   onToggleFollow,
   onStartDM,
   onOpenPublicProfile,
+  onReportUser,
 }: PublicProfileViewProps) {
   const knownMaker =
     makersById[targetHandle] ||
@@ -569,6 +572,23 @@ export function PublicProfileView({
                   <MessageSquare size={14} />
                   <span>Message</span>
                 </button>
+                {onReportUser && (
+                  <button
+                    type="button"
+                    onClick={() => onReportUser(maker)}
+                    aria-label={`Report @${maker.handle}`}
+                    title={`Report @${maker.handle}`}
+                    className="p-2 rounded-xl border border-b-[2px] cursor-pointer transition-[transform,opacity,color] duration-100 hover:text-rose-500 active:translate-y-[1px] active:border-b"
+                    style={{
+                      borderColor: 'var(--studio-border)',
+                      borderBottomColor: 'color-mix(in srgb, var(--studio-ink) 18%, var(--studio-border))',
+                      backgroundColor: 'var(--studio-surface)',
+                      color: 'var(--studio-ink-muted)',
+                    }}
+                  >
+                    <Flag size={14} />
+                  </button>
+                )}
               </div>
             )}
           </div>

@@ -1,23 +1,23 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Award,
   Bell,
   Bookmark,
   Command,
+  ExternalLink,
   Hash,
+  Lock,
   Menu,
   MessageSquare,
   Palette,
   Search,
   SlidersHorizontal,
   Users,
+  WifiOff,
+  X,
 } from 'lucide-react';
+import { ChunkErrorBoundary } from './components/ChunkErrorBoundary';
 import { GuestSignInNotice } from './components/GuestSignInNotice';
-import { AuthModal } from './components/AuthModal';
-import { BoardsView } from './components/BoardsView';
-import { ChannelsView } from './components/ChannelsView';
-import { CommandPalette } from './components/CommandPalette';
-import { ComposePinModal } from './components/ComposePinModal';
-import { CustomizerDrawer } from './components/CustomizerDrawer';
 import {
   playSendSound,
   playReceiveSound,
@@ -27,31 +27,98 @@ import {
   unlockAudioContext,
 } from './utils/soundEffects';
 import { updateBrowserTabBadge } from './utils/tabBadge';
-import { DirectMessagesView } from './components/DirectMessagesView';
-import { ExploreFeedView } from './components/ExploreFeedView';
+import { ExploreFeedView, type ActiveVoiceRoomSummary } from './components/ExploreFeedView';
 import { LeftSidebar } from './components/LeftSidebar';
-import { MoodStatusModal } from './components/MoodStatusPicker';
-import { NotificationsView } from './components/NotificationsView';
-import { PinDetailModal } from './components/PinDetailModal';
-import {
-  ProfileView,
-  type ProfileMainTab,
-  type ProfileSettingsTab,
-} from './components/ProfileView';
-import { PublicProfileView } from './components/PublicProfileView';
+import { hasAdminAccess, isOwnerRole } from './components/AdminPanel';
+import { MakerAvatar } from './components/MakerAvatar';
+import { BADGE_DEFINITIONS } from './components/UserBadges';
+import type { ProfileMainTab, ProfileSettingsTab } from './components/ProfileView';
 import { RightOnlineRail } from './components/RightOnlineRail';
-import { StoryComposerModal } from './components/StoryComposerModal';
-import { StoryViewerModal } from './components/StoryViewerModal';
-import {
-  LISTEN_SESSION_CHANGED_EVENT,
-  SpotifyListenMiniPlayer,
-} from './components/SpotifyListenMiniPlayer';
-import { CallOverlay } from './components/CallOverlay';
-import { WatchMiniPlayer } from './components/WatchMiniPlayer';
-import { WatchTogetherView } from './components/WatchTogetherView';
+import { useNetworkStatus } from './hooks/useNetworkStatus';
+import { usePostCommentingPresence } from './hooks/usePostCommentingPresence';
 import { useVoiceCall } from './hooks/useVoiceCall';
 import { useWatchParties } from './hooks/useWatchParties';
-import { encodeCallLog, isCallRoomId, resolveCallActivityByHandle } from './utils/callProtocol';
+import {
+  VOICE_CHANNELS,
+  encodeCallLog,
+  isCallRoomId,
+  resolveCallActivityByHandle,
+} from './utils/callProtocol';
+import { buildRouteUrl, parseLocationRoute } from './utils/deepLinks';
+import { normalizeTopicTag } from './utils/listWindowing';
+import { loadPublicWorkspaceCache, savePublicWorkspaceCache } from './utils/workspaceCache';
+
+const AuthModal = lazy(() =>
+  import('./components/AuthModal').then((m) => ({ default: m.AuthModal }))
+);
+const BoardsView = lazy(() =>
+  import('./components/BoardsView').then((m) => ({ default: m.BoardsView }))
+);
+const ChannelsView = lazy(() =>
+  import('./components/ChannelsView').then((m) => ({ default: m.ChannelsView }))
+);
+const CommandPalette = lazy(() =>
+  import('./components/CommandPalette').then((m) => ({ default: m.CommandPalette }))
+);
+const ComposePinModal = lazy(() =>
+  import('./components/ComposePinModal').then((m) => ({ default: m.ComposePinModal }))
+);
+const CustomizerDrawer = lazy(() =>
+  import('./components/CustomizerDrawer').then((m) => ({ default: m.CustomizerDrawer }))
+);
+const DailyPromptThreadModal = lazy(() =>
+  import('./components/DailyPromptThreadModal').then((m) => ({
+    default: m.DailyPromptThreadModal,
+  }))
+);
+const DirectMessagesView = lazy(() =>
+  import('./components/DirectMessagesView').then((m) => ({
+    default: m.DirectMessagesView,
+  }))
+);
+const MoodStatusModal = lazy(() =>
+  import('./components/MoodStatusPicker').then((m) => ({ default: m.MoodStatusModal }))
+);
+const NotificationsView = lazy(() =>
+  import('./components/NotificationsView').then((m) => ({ default: m.NotificationsView }))
+);
+const PinDetailModal = lazy(() =>
+  import('./components/PinDetailModal').then((m) => ({ default: m.PinDetailModal }))
+);
+const AdminPageView = lazy(() =>
+  import('./components/AdminPageView').then((m) => ({ default: m.AdminPageView }))
+);
+const ReportModal = lazy(() =>
+  import('./components/ReportModal').then((m) => ({ default: m.ReportModal }))
+);
+const ProfileView = lazy(() =>
+  import('./components/ProfileView').then((m) => ({ default: m.ProfileView }))
+);
+const PublicProfileView = lazy(() =>
+  import('./components/PublicProfileView').then((m) => ({ default: m.PublicProfileView }))
+);
+const StoryComposerModal = lazy(() =>
+  import('./components/StoryComposerModal').then((m) => ({ default: m.StoryComposerModal }))
+);
+const StoryViewerModal = lazy(() =>
+  import('./components/StoryViewerModal').then((m) => ({ default: m.StoryViewerModal }))
+);
+const SpotifyListenMiniPlayer = lazy(() =>
+  import('./components/SpotifyListenMiniPlayer').then((m) => ({
+    default: m.SpotifyListenMiniPlayer,
+  }))
+);
+const CallOverlay = lazy(() =>
+  import('./components/CallOverlay').then((m) => ({ default: m.CallOverlay }))
+);
+const WatchMiniPlayer = lazy(() =>
+  import('./components/WatchMiniPlayer').then((m) => ({ default: m.WatchMiniPlayer }))
+);
+const WatchTogetherView = lazy(() =>
+  import('./components/WatchTogetherView').then((m) => ({ default: m.WatchTogetherView }))
+);
+
+const LISTEN_SESSION_CHANGED_EVENT = 'progress:listen-session-changed';
 import { encodeDmGame } from './utils/dmGames';
 import {
   advanceDmStreak,
@@ -94,11 +161,48 @@ import {
   type GlobalPromptConfig,
 } from './utils/stories';
 import {
+  APPEAL_FORM_URL,
+  EVERYONE_NOTIFY_COOLDOWN_MS,
+  decodeAdminNotifyMessage,
+  encodeAdminNotifyEvent,
+  encodeAdminStateEvent,
+  encodeReportStatusEvent,
+  encodeUserReportEvent,
+  isNotifyTargetedToHandle,
+  loadAdminNotifyLog,
+  loadDismissedAnnouncementId,
+  loadGlobalAdminState,
+  loadNotifyEveryoneCooldowns,
+  loadSeenAdminNotifyIds,
+  loadUserReports,
+  mapAdminNotifyToNotificationItem,
+  mergeGlobalAdminState,
+  normalizeHandleKey,
+  normalizeHintColor,
+  reconcileAdminStateMessages,
+  reconcileUserReportMessages,
+  saveAdminNotifyLog,
+  saveDismissedAnnouncementId,
+  saveGlobalAdminState,
+  saveNotifyEveryoneCooldown,
+  saveSeenAdminNotifyIds,
+  saveUserReports,
+  type AdminNotifyPayload,
+  type AnnouncementTone,
+  type GlobalAdminState,
+  type ReportStatus,
+  type ReportTargetType,
+  type UserReport,
+} from './utils/adminSuite';
+import {
+  banBackendUser,
   createChatWebSocket,
   createLiveComment,
   createLivePost,
   deleteLiveAccount,
   deleteLivePost,
+  fetchBackendChatReports,
+  fetchBackendMaintenance,
   fetchConversations,
   fetchListenSessions,
   fetchLiveWorkspace,
@@ -116,12 +220,18 @@ import {
   reactChatMessage,
   sendChatMessageRest,
   setAuthToken,
+  setBackendMaintenance,
+  submitBackendChatReport,
   syncMeToListenSession,
+  toggleBackendUserLock,
   toggleBookmarkLivePost,
   toggleFollowLiveUser,
   toggleLikeLivePost,
+  unbanBackendUser,
+  updateBackendChatReport,
   updateLiveProfile,
   uploadImageDataUrl,
+  type BackendChatReport,
   type ListenSession,
 } from './services/progressApi';
 import {
@@ -157,6 +267,7 @@ import {
 } from './utils/backendAdapter';
 import {
   CURRENT_USER_ID,
+  DAILY_PROMPT,
   DEFAULT_PREFERENCES,
   SEED_BOARDS,
   SEED_CHANNELS,
@@ -211,6 +322,9 @@ function loadSavedPreferences(fallbackPrefs?: Partial<StudioPreferences>): Studi
     ...DEFAULT_PREFERENCES,
     ...(fallbackPrefs ?? {}),
     ...storedPrefs,
+    ...(globalCfg && typeof globalCfg.showEvent === 'boolean'
+      ? { showEvent: globalCfg.showEvent }
+      : {}),
     ...(globalCfg && typeof globalCfg.showQAPrompt === 'boolean'
       ? { showQAPrompt: globalCfg.showQAPrompt }
       : {}),
@@ -295,10 +409,12 @@ function loadInitialState(): PersistedState {
 }
 
 export default function App() {
-  const initial = useMemo(() => loadInitialState(), []);
-
-  const [preferences, setPreferences] = useState<StudioPreferences>(initial.preferences);
+  const [preferences, setPreferences] = useState<StudioPreferences>(() =>
+    loadSavedPreferences()
+  );
   const [pins, setPins] = useState<ProgressPin[]>([]);
+  const pinsRef = useRef<ProgressPin[]>(pins);
+  pinsRef.current = pins;
   const [boards, setBoards] = useState<SavedBoard[]>([]);
   const [makers, setMakers] = useState<MakerProfile[]>([]);
   const [listeningByUser, setListeningByUser] = useState<
@@ -322,8 +438,11 @@ export default function App() {
   const [watchChat, setWatchChat] = useState<WatchChatMessage[]>([]);
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
 
+  const isBrowserOnline = useNetworkStatus();
+  const [liveLoadError, setLiveLoadError] = useState<boolean>(false);
   const [activeView, setActiveView] = useState<StudioView>('explore');
   const [activeCategory, setActiveCategory] = useState<FeedCategory>('all');
+  const [activeTopic, setActiveTopic] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState('');
   const [activePinId, setActivePinId] = useState<string | null>(null);
   const [activeDmThreadId, setActiveDmThreadId] = useState<string>('');
@@ -331,8 +450,17 @@ export default function App() {
   const [selectedMakerId, setSelectedMakerId] = useState<string | null>(null);
   const [customizerOpen, setCustomizerOpen] = useState(false);
   const [composerOpen, setComposerOpen] = useState(false);
+  const [composerPromptContext, setComposerPromptContext] = useState<string | null>(null);
+  const [promptThreadOpen, setPromptThreadOpen] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
   const [authModalOpen, setAuthModalOpen] = useState(false);
+  const routeBootstrappedRef = useRef(false);
+  const isHandlingPopStateRef = useRef(false);
+  const pendingDeepLinkRef = useRef<{
+    pinId?: string;
+    dmHandle?: string;
+    channelId?: string;
+  }>({});
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [mobileOnlineOpen, setMobileOnlineOpen] = useState(false);
   const [desktopRailOpen, setDesktopRailOpen] = useState<boolean>(() => {
@@ -439,6 +567,44 @@ export default function App() {
     const saved = loadGlobalPromptConfig();
     return saved?.dailyPrompt !== undefined ? saved.dailyPrompt : null;
   });
+  const [adminState, setAdminState] = useState<GlobalAdminState>(() =>
+    loadGlobalAdminState()
+  );
+  const adminStateRef = useRef<GlobalAdminState>(adminState);
+  useEffect(() => {
+    adminStateRef.current = adminState;
+  }, [adminState]);
+  const [sentAdminNotifs, setSentAdminNotifs] = useState<AdminNotifyPayload[]>(() =>
+    loadAdminNotifyLog()
+  );
+  const seenAdminNotifyIdsRef = useRef<Set<string>>(loadSeenAdminNotifyIds());
+  const [reports, setReports] = useState<UserReport[]>(() => loadUserReports());
+  const [reportsLoading, setReportsLoading] = useState(false);
+  const reportsRef = useRef<UserReport[]>(reports);
+  useEffect(() => {
+    reportsRef.current = reports;
+  }, [reports]);
+  const [everyoneCooldowns, setEveryoneCooldowns] = useState<Record<string, number>>(() =>
+    loadNotifyEveryoneCooldowns()
+  );
+  const [dismissedAnnouncementId, setDismissedAnnouncementId] = useState<string | null>(
+    () => loadDismissedAnnouncementId()
+  );
+  const [reportTarget, setReportTarget] = useState<{
+    targetType: ReportTargetType;
+    targetId: string;
+    targetLabel: string;
+    targetHandle?: string;
+  } | null>(null);
+  const [toastBanner, setToastBanner] = useState<{
+    id: number;
+    header: string;
+    body?: string;
+    kind: 'info' | 'badge' | 'notify';
+    isSystem?: boolean;
+    actorHandle?: string;
+  } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
   const [activeLiveChannelId, setActiveLiveChannelId] = useState<string>('global');
   const [activeWatchRoomCode, setActiveWatchRoomCode] = useState<string>(DEFAULT_WATCH_PARTY_CODE);
   const [pendingWatchInviteCode, setPendingWatchInviteCode] = useState<string | null>(null);
@@ -901,19 +1067,205 @@ export default function App() {
     }
   }, [preferences]);
 
-  // Apply active theme + custom accent color
+  // Apply active theme, custom accent color, and load legacy fonts only on demand
   useEffect(() => {
     const root = document.documentElement;
     root.setAttribute('data-studio-theme', preferences.theme);
-    root.style.setProperty('--studio-accent', preferences.accentColor);
+    if (preferences.theme === 'legacy') {
+      root.style.setProperty('--studio-accent', '#8C6E58');
+      if (!document.getElementById('studio-legacy-fonts')) {
+        const link = document.createElement('link');
+        link.id = 'studio-legacy-fonts';
+        link.rel = 'stylesheet';
+        link.href =
+          'https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:ital,wght@0,400;0,500;0,600;1,400&family=Inter:ital,opsz,wght@0,14..32,400..700;1,14..32,400..700&display=swap';
+        document.head.appendChild(link);
+      }
+    } else {
+      root.style.setProperty('--studio-accent', preferences.accentColor);
+    }
   }, [preferences.theme, preferences.accentColor]);
 
   const showToast = useCallback((msg: string) => {
     setToastText(msg);
-    window.setTimeout(() => {
+    setToastBanner(null);
+    if (toastTimerRef.current) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    toastTimerRef.current = window.setTimeout(() => {
       setToastText((curr) => (curr === msg ? null : curr));
-    }, 2200);
+    }, 2600);
   }, []);
+
+  const showTopNotification = useCallback(
+    (payload: {
+      header: string;
+      body?: string;
+      kind: 'badge' | 'notify';
+      isSystem?: boolean;
+      actorHandle?: string;
+    }) => {
+      const id = Date.now() + Math.random();
+      setToastText(null);
+      setToastBanner({ id, ...payload });
+      if (toastTimerRef.current) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      toastTimerRef.current = window.setTimeout(() => {
+        setToastBanner((curr) => (curr?.id === id ? null : curr));
+      }, 5000);
+    },
+    []
+  );
+
+  const ingestAdminNotifyList = useCallback(
+    (items: AdminNotifyPayload[], allowPopup: boolean) => {
+      if (items.length === 0) return;
+      const myHandle = normalizeHandleKey(
+        liveUserRef.current?.username ?? (isDemoMode ? CURRENT_USER_ID : GUEST_MAKER.handle)
+      );
+      setSentAdminNotifs((prev) => {
+        const byId = new Map<string, AdminNotifyPayload>();
+        [...items, ...prev].forEach((x) => byId.set(x.id, x));
+        const merged = Array.from(byId.values()).sort(
+          (a, b) => b.createdAtMs - a.createdAtMs
+        );
+        saveAdminNotifyLog(merged);
+        return merged;
+      });
+
+      const targeted = items.filter((it) => isNotifyTargetedToHandle(it, myHandle));
+      if (targeted.length === 0) return;
+
+      const freshUnseen: AdminNotifyPayload[] = [];
+      for (const it of targeted) {
+        if (!seenAdminNotifyIdsRef.current.has(it.id)) {
+          seenAdminNotifyIdsRef.current.add(it.id);
+          freshUnseen.push(it);
+        }
+      }
+      if (freshUnseen.length > 0) {
+        saveSeenAdminNotifyIds(seenAdminNotifyIdsRef.current);
+      }
+
+      setNotifications((prev) => {
+        const existingIds = new Set(prev.map((n) => n.id));
+        const additions = targeted
+          .map((it) => mapAdminNotifyToNotificationItem(it, false))
+          .filter((n) => !existingIds.has(n.id));
+        if (additions.length === 0) return prev;
+        return [...additions, ...prev];
+      });
+
+      if (allowPopup && freshUnseen.length > 0) {
+        const newest = [...freshUnseen].sort((a, b) => b.createdAtMs - a.createdAtMs)[0];
+        playNotificationSound();
+        showTopNotification({
+          kind: newest.kind === 'badge' ? 'badge' : 'notify',
+          isSystem: newest.kind === 'badge' || Boolean(newest.asSystem),
+          actorHandle: newest.actorHandle,
+          header:
+            newest.kind === 'badge' && newest.badgeLabel
+              ? `You've been awarded "${newest.badgeLabel}"!`
+              : newest.header,
+          body: newest.body,
+        });
+      }
+    },
+    [isDemoMode, showTopNotification]
+  );
+
+  const syncBackendReports = useCallback(async () => {
+    if (!liveUserRef.current) return;
+    setReportsLoading(true);
+    try {
+      const backendRows = await fetchBackendChatReports();
+      if (backendRows && backendRows.length > 0) {
+        const mapped: UserReport[] = backendRows.map((r: BackendChatReport) => {
+          const ts =
+            typeof r.reportedAt === 'number'
+              ? r.reportedAt
+              : r.reportedAt
+              ? Date.parse(String(r.reportedAt)) || Date.now()
+              : Date.now();
+          const rawStatus = String(r.status || 'open').toLowerCase();
+          const status: ReportStatus =
+            rawStatus === 'resolved'
+              ? 'resolved'
+              : rawStatus === 'ignored' || rawStatus === 'dismissed'
+              ? 'dismissed'
+              : 'open';
+          return {
+            id: `bchat-${r.id}`,
+            targetType: 'chat',
+            targetId: r.messageId || String(r.id),
+            targetLabel: r.messageAuthor
+              ? `Chat message by @${r.messageAuthor}`
+              : 'Chat message',
+            targetHandle: r.messageAuthor ? normalizeHandleKey(r.messageAuthor) : undefined,
+            room: r.room || undefined,
+            messageBody: r.messageBody || undefined,
+            reason: r.reason || 'Reported message',
+            reporterHandle: normalizeHandleKey(r.reporter) || 'user',
+            source: 'backend',
+            status,
+            createdAtMs: ts,
+          };
+        });
+        setReports((prev) => {
+          const byId = new Map<string, UserReport>();
+          prev.forEach((p) => byId.set(p.id, p));
+          mapped.forEach((m) => {
+            const existing = byId.get(m.id);
+            byId.set(m.id, existing ? { ...existing, ...m } : m);
+          });
+          const merged = Array.from(byId.values()).sort(
+            (a, b) => b.createdAtMs - a.createdAtMs
+          );
+          reportsRef.current = merged;
+          saveUserReports(merged);
+          return merged;
+        });
+      }
+    } finally {
+      setReportsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!liveUser || isDemoMode) return;
+    let cancelled = false;
+    void fetchBackendMaintenance().then((enabled) => {
+      if (cancelled || enabled === null) return;
+      if (enabled !== adminStateRef.current.maintenance.enabled) {
+        const next: GlobalAdminState = {
+          ...adminStateRef.current,
+          maintenance: {
+            enabled,
+            updatedAtMs: Date.now(),
+          },
+          updatedAtMs: Math.max(adminStateRef.current.updatedAtMs, Date.now()),
+        };
+        adminStateRef.current = next;
+        saveGlobalAdminState(next);
+        setAdminState(next);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [liveUser?.username, isDemoMode]);
+
+  useEffect(() => {
+    if (activeView === 'admin' && liveUser && !isDemoMode) {
+      void syncBackendReports();
+    }
+  }, [activeView, liveUser?.username, isDemoMode, syncBackendReports]);
+
+  const showTopNotificationRef = useRef(showTopNotification);
+  showTopNotificationRef.current = showTopNotification;
+  const ingestAdminNotifyListRef = useRef(ingestAdminNotifyList);
+  ingestAdminNotifyListRef.current = ingestAdminNotifyList;
 
   // Global keyboard shortcuts (Monkeytype-inspired snappiness)
   useEffect(() => {
@@ -928,6 +1280,8 @@ export default function App() {
         setCommandOpen(false);
         setActivePinId(null);
         setComposerOpen(false);
+        setComposerPromptContext(null);
+        setPromptThreadOpen(false);
         setCustomizerOpen(false);
         setMobileMenuOpen(false);
         setMobileOnlineOpen(false);
@@ -998,12 +1352,15 @@ export default function App() {
     markUserRealtimeOnline(user.username);
 
     if (data.posts) {
+      setLiveLoadError(false);
       setPins((prev) => {
         const prevMap = Object.fromEntries(prev.map((p) => [p.id, p]));
         return data.posts!.map((post) =>
           mapBackendPostToPin(post, user.username, prevMap[post.id])
         );
       });
+    } else if (pinsRef.current.length === 0) {
+      setLiveLoadError(true);
     }
 
     const bookmarkIds = data.bookmarks.map((b) => b.id);
@@ -1027,46 +1384,27 @@ export default function App() {
       });
     }
     setChannels(roomList);
-    const defaultRoomId = roomList[0]?.id ?? 'global';
+
+    const requestedChannel = pendingDeepLinkRef.current.channelId;
+    const matchedRequestedRoom = requestedChannel
+      ? roomList.find(
+          (r) =>
+            r.id.toLowerCase() === requestedChannel.toLowerCase() ||
+            r.slug.toLowerCase() === requestedChannel.toLowerCase()
+        )
+      : undefined;
+    const defaultRoomId = matchedRequestedRoom?.id ?? roomList[0]?.id ?? 'global';
+    pendingDeepLinkRef.current.channelId = undefined;
     setActiveLiveChannelId(defaultRoomId);
 
-    const initialMessages = await fetchRoomMessages(defaultRoomId, 50);
-    setChannelMessages(
-      initialMessages.map((m) => mapBackendMessageToChannelMessage(m, user.username))
-    );
-
-    let nextLiveStreaks = loadDmStreaks(user.username);
-    dmStreaksRef.current = nextLiveStreaks;
-    setDmStreaks(nextLiveStreaks);
+    const initialStreaks = loadDmStreaks(user.username);
+    dmStreaksRef.current = initialStreaks;
+    setDmStreaks(initialStreaks);
 
     const mappedThreads = data.conversations.map((conv) =>
       mapBackendConversationToDmThread(conv, [], user.username)
     );
     if (mappedThreads.length > 0) {
-      const threadsToHydrate = data.conversations.slice(0, 10);
-      const fetchedRooms = await Promise.all(
-        threadsToHydrate.map((conv) => fetchRoomMessages(conv.room, 50))
-      );
-      threadsToHydrate.forEach((conv, idx) => {
-        const msgs = fetchedRooms[idx] ?? [];
-        const hydrated = mapBackendConversationToDmThread(conv, msgs, user.username);
-        mappedThreads[idx] = hydrated;
-        const peerKey = (conv.with || hydrated.participantId || '').trim().toLowerCase();
-        if (peerKey && hydrated.messages.length > 0) {
-          const reconciled = reconcileDmStreakFromMessages(
-            nextLiveStreaks,
-            peerKey,
-            hydrated.messages,
-            [user.username, 'me'],
-            true,
-            undefined,
-            user.username
-          );
-          nextLiveStreaks = reconciled.nextMap;
-        }
-      });
-      dmStreaksRef.current = nextLiveStreaks;
-      setDmStreaks(nextLiveStreaks);
       setActiveDmThreadId(mappedThreads[0].id);
     } else {
       setActiveDmThreadId('');
@@ -1078,11 +1416,6 @@ export default function App() {
         playedDmSoundMsgIdsRef.current.add(lmId);
       }
     });
-    mappedThreads.forEach((t) => {
-      t.messages.forEach((m) => {
-        if (m.id) playedDmSoundMsgIdsRef.current.add(m.id);
-      });
-    });
     dmAlertsSeededRef.current = true;
     setDmThreads(mappedThreads);
 
@@ -1091,11 +1424,104 @@ export default function App() {
         .filter((n) => !isDirectMessageBackendNotification(n))
         .map(mapBackendNotification)
     );
+
+    // Paint workspace immediately before secondary chat/DM history background hydration
     setLiveLoading(false);
+
+    // Defer channel & top DM message hydration cleanly in the background
+    void (async () => {
+      try {
+        const topConvs = data.conversations.slice(0, 3);
+        const [initialMessages, ...fetchedDmRooms] = await Promise.all([
+          fetchRoomMessages(defaultRoomId, 50),
+          ...topConvs.map((conv) => fetchRoomMessages(conv.room, 50)),
+        ]);
+
+        if (liveUserRef.current?.username !== user.username) return;
+
+        setChannelMessages(
+          initialMessages.map((m) => mapBackendMessageToChannelMessage(m, user.username))
+        );
+
+        if (topConvs.length > 0) {
+          let nextLiveStreaks = dmStreaksRef.current;
+          setDmThreads((prev) => {
+            const byRoom = new Map(prev.map((t) => [t.id.toLowerCase(), t]));
+            topConvs.forEach((conv, idx) => {
+              const msgs = fetchedDmRooms[idx] ?? [];
+              const hydrated = mapBackendConversationToDmThread(conv, msgs, user.username);
+              hydrated.messages.forEach((m) => {
+                if (m.id) playedDmSoundMsgIdsRef.current.add(m.id);
+              });
+              const existing = byRoom.get(conv.room.toLowerCase());
+              byRoom.set(
+                conv.room.toLowerCase(),
+                existing ? mergeDmThreadReadState(existing, hydrated) : hydrated
+              );
+              const peerKey = (conv.with || hydrated.participantId || '').trim().toLowerCase();
+              if (peerKey && hydrated.messages.length > 0) {
+                const reconciled = reconcileDmStreakFromMessages(
+                  nextLiveStreaks,
+                  peerKey,
+                  hydrated.messages,
+                  [user.username, 'me'],
+                  true,
+                  undefined,
+                  user.username
+                );
+                nextLiveStreaks = reconciled.nextMap;
+              }
+            });
+            return sortDmThreadsByRecency(Array.from(byRoom.values()));
+          });
+          dmStreaksRef.current = nextLiveStreaks;
+          setDmStreaks(nextLiveStreaks);
+        }
+
+        const pendingDm = pendingDeepLinkRef.current.dmHandle;
+        if (pendingDm) {
+          pendingDeepLinkRef.current.dmHandle = undefined;
+          openDmRef.current(pendingDm);
+        }
+      } catch {
+        // Non-fatal; individual views also hydrate on demand
+      }
+    })();
+
+    const pendingPinId = pendingDeepLinkRef.current.pinId;
+    if (pendingPinId) {
+      pendingDeepLinkRef.current.pinId = undefined;
+      void Promise.all([fetchPostDetail(pendingPinId), fetchPostComments(pendingPinId)]).then(
+        ([detail, comments]) => {
+          if (!detail && comments.length === 0) return;
+          setPins((prev) => {
+            const mappedComments = comments.map((c) =>
+              mapBackendCommentToPinComment(c, makersByIdRef.current)
+            );
+            const exists = prev.some((p) => p.id === pendingPinId);
+            if (!exists) {
+              if (!detail) return prev;
+              const fresh = mapBackendPostToPin(detail, user.username);
+              return [{ ...fresh, comments: mappedComments }, ...prev];
+            }
+            return prev.map((pin) => {
+              if (pin.id !== pendingPinId) return pin;
+              const refreshed = detail ? mapBackendPostToPin(detail, user.username, pin) : pin;
+              return {
+                ...refreshed,
+                comments: detail || mappedComments.length > 0 ? mappedComments : pin.comments,
+              };
+            });
+          });
+        }
+      );
+    }
   }, [markUserRealtimeOnline]);
 
   const hydratePublicWorkspace = useCallback(async () => {
-    setLiveLoading(true);
+    if (pinsRef.current.length === 0) {
+      setLiveLoading(true);
+    }
     try {
       const data = await fetchPublicWorkspace();
 
@@ -1111,8 +1537,9 @@ export default function App() {
           Object.entries(lastActiveMap).find(([k]) => k.toLowerCase() === lower)?.[1]
         );
       };
+      let nextMakers: MakerProfile[] | null = null;
       if (data.users) {
-        const mappedMakers = data.users.map((u) => {
+        nextMakers = data.users.map((u) => {
           const maker = mapBackendUserToMaker(u, null, data.statuses);
           const mergedLastActive = pickNewestTimestamp(
             maker.lastActive,
@@ -1120,11 +1547,24 @@ export default function App() {
           );
           return mergedLastActive ? { ...maker, lastActive: mergedLastActive } : maker;
         });
-        setMakers(mappedMakers);
+        setMakers(nextMakers);
       }
 
+      let nextPins: ProgressPin[] | null = null;
       if (data.posts) {
-        setPins(data.posts.map((post) => mapBackendPostToPin(post, null)));
+        setLiveLoadError(false);
+        nextPins = data.posts.map((post) => mapBackendPostToPin(post, null));
+        setPins(nextPins);
+      } else if (pinsRef.current.length === 0) {
+        setLiveLoadError(true);
+      }
+
+      if (nextPins && nextMakers) {
+        savePublicWorkspaceCache({
+          pins: nextPins,
+          makers: nextMakers,
+          dailyPrompt: data.dailyPrompt ?? null,
+        });
       }
 
       setBoards([]);
@@ -1134,6 +1574,35 @@ export default function App() {
       setActiveDmThreadId('');
       setWatchChat([]);
       setNotifications([]);
+
+      const pendingPinId = pendingDeepLinkRef.current.pinId;
+      if (pendingPinId) {
+        pendingDeepLinkRef.current.pinId = undefined;
+        void Promise.all([fetchPostDetail(pendingPinId), fetchPostComments(pendingPinId)]).then(
+          ([detail, comments]) => {
+            if (!detail && comments.length === 0) return;
+            setPins((prev) => {
+              const mappedComments = comments.map((c) =>
+                mapBackendCommentToPinComment(c, makersByIdRef.current)
+              );
+              const exists = prev.some((p) => p.id === pendingPinId);
+              if (!exists) {
+                if (!detail) return prev;
+                const fresh = mapBackendPostToPin(detail, null);
+                return [{ ...fresh, comments: mappedComments }, ...prev];
+              }
+              return prev.map((pin) => {
+                if (pin.id !== pendingPinId) return pin;
+                const refreshed = detail ? mapBackendPostToPin(detail, null, pin) : pin;
+                return {
+                  ...refreshed,
+                  comments: detail || mappedComments.length > 0 ? mappedComments : pin.comments,
+                };
+              });
+            });
+          }
+        );
+      }
     } finally {
       setLiveLoading(false);
     }
@@ -1155,54 +1624,69 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [liveUser, isDemoMode, applyOnlinePresenceSnapshot]);
 
-  // Auto-restore live session if JWT token exists in storage + handle OAuth/deep-link redirects
+  // Auto-restore live session if JWT token exists in storage + handle deep links & OAuth redirects
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const spotifyParam = params.get('spotify');
-    const tabParam = params.get('tab');
-    const usernameParam = params.get('username') || params.get('id');
-    const isUserPage = window.location.pathname.endsWith('user.html');
-    const isProfilePage = window.location.pathname.endsWith('profile.html');
+    const route = parseLocationRoute(window.location.pathname, window.location.search);
 
-    const watchParam = params.get('watch');
-    if (watchParam) {
-      const normalized = normalizeRoomCode(watchParam);
-      if (normalized) {
-        setPendingWatchInviteCode(normalized);
-        setActiveView('watch');
-      }
-      window.history.replaceState(null, '', '/');
-    } else if (spotifyParam === 'connected' || spotifyParam === 'error') {
-      setProfileInitialTab('settings');
-      setProfileInitialSettingsTab('integrations');
-      setActiveView('profile');
+    if (route.watchCode) {
+      setPendingWatchInviteCode(route.watchCode);
+      setActiveWatchRoomCode(route.watchCode);
+    }
+    if (route.profileTab) {
+      setProfileInitialTab(route.profileTab);
+    }
+    if (route.profileSettingsTab) {
+      setProfileInitialSettingsTab(route.profileSettingsTab);
+    }
+    if (route.spotifyStatus) {
       showToast(
-        spotifyParam === 'connected'
+        route.spotifyStatus === 'connected'
           ? 'Spotify connected!'
           : "Couldn't connect Spotify. Check Redirect URI & User Management."
       );
-      window.history.replaceState(null, '', '/');
-    } else if (tabParam === 'settings') {
-      setProfileInitialTab('settings');
-      setActiveView('profile');
-      window.history.replaceState(null, '', '/');
-    } else if (tabParam === 'stats') {
-      setProfileInitialTab('stats');
-      setActiveView('profile');
-      window.history.replaceState(null, '', '/');
-    } else if (isProfilePage) {
-      setProfileInitialTab('profile');
-      setActiveView('profile');
-      window.history.replaceState(null, '', '/');
-    } else if (isUserPage && usernameParam) {
-      setPublicProfileHandle(usernameParam);
-      setActiveView('public-profile');
-      window.history.replaceState(null, '', '/');
     }
+    if (route.profileHandle) {
+      setPublicProfileHandle(route.profileHandle);
+    }
+    if (route.channelId) {
+      setActiveLiveChannelId(route.channelId);
+      pendingDeepLinkRef.current.channelId = route.channelId;
+    }
+    if (route.pinId) {
+      setActivePinId(route.pinId);
+      pendingDeepLinkRef.current.pinId = route.pinId;
+    }
+    if (route.dmHandle) {
+      pendingDeepLinkRef.current.dmHandle = route.dmHandle;
+    }
+
+    setActiveView(route.view);
+
+    if (route.shouldReplaceCleanUrl) {
+      const cleanUrl = buildRouteUrl({
+        view: route.view,
+        pinId: route.pinId ?? null,
+        profileHandle: route.profileHandle ?? null,
+        channelId: route.channelId ?? null,
+        dmHandle: route.dmHandle ?? null,
+        watchCode: route.watchCode ?? null,
+      });
+      window.history.replaceState(null, '', cleanUrl);
+    }
+    routeBootstrappedRef.current = true;
 
     const token = getAuthToken();
     let cancelled = false;
     if (!token) {
+      const cached = loadPublicWorkspaceCache();
+      if (cached) {
+        setMakers(cached.makers);
+        setPins(cached.pins);
+        if (cached.dailyPrompt && globalPromptConfigRef.current?.dailyPrompt === undefined) {
+          setLiveDailyPrompt(cached.dailyPrompt);
+        }
+        setLiveLoading(false);
+      }
       void hydratePublicWorkspace();
       return () => {
         cancelled = true;
@@ -1214,6 +1698,15 @@ export default function App() {
         setLiveUser(meUser);
         void hydrateLiveWorkspace(meUser);
       } else {
+        const cached = loadPublicWorkspaceCache();
+        if (cached) {
+          setMakers(cached.makers);
+          setPins(cached.pins);
+          if (cached.dailyPrompt && globalPromptConfigRef.current?.dailyPrompt === undefined) {
+            setLiveDailyPrompt(cached.dailyPrompt);
+          }
+          setLiveLoading(false);
+        }
         void hydratePublicWorkspace();
       }
     });
@@ -1383,6 +1876,21 @@ export default function App() {
         setNotifications((prev) => {
           if (prev.some((n) => n.id === mapped.id)) return prev;
           playNotificationSound();
+          if (mapped.type === 'badge') {
+            showTopNotificationRef.current({
+              kind: 'badge',
+              isSystem: true,
+              header: mapped.message,
+            });
+          } else if (mapped.type === 'admin') {
+            showTopNotificationRef.current({
+              kind: 'notify',
+              isSystem: Boolean(mapped.isSystem),
+              actorHandle: mapped.actorId,
+              header: mapped.title || mapped.message,
+              body: mapped.body,
+            });
+          }
           return [mapped, ...prev];
         });
       } else if (type === 'typing' || type === 'stop-typing' || type === 'typing-stop') {
@@ -1502,6 +2010,9 @@ export default function App() {
             }
             setPreferences((prev) => ({
               ...prev,
+              ...(typeof nextPromptCfg.showEvent === 'boolean'
+                ? { showEvent: nextPromptCfg.showEvent }
+                : {}),
               ...(typeof nextPromptCfg.showQAPrompt === 'boolean'
                 ? { showQAPrompt: nextPromptCfg.showQAPrompt }
                 : {}),
@@ -1512,6 +2023,29 @@ export default function App() {
                 ? { showPromptBanner: nextPromptCfg.showPromptBanner }
                 : {}),
             }));
+          }
+          const nextAdminState = reconcileAdminStateMessages(adminStateRef.current, [msg]);
+          if (nextAdminState !== adminStateRef.current) {
+            adminStateRef.current = nextAdminState;
+            saveGlobalAdminState(nextAdminState);
+            setAdminState(nextAdminState);
+          }
+          const decodedNotify = decodeAdminNotifyMessage(msg.body);
+          if (decodedNotify) {
+            ingestAdminNotifyListRef.current([decodedNotify], true);
+          }
+          const nextReports = reconcileUserReportMessages(reportsRef.current, [msg]);
+          if (
+            nextReports.length !== reportsRef.current.length ||
+            nextReports.some(
+              (r, idx) =>
+                r.status !== reportsRef.current[idx]?.status ||
+                r.id !== reportsRef.current[idx]?.id
+            )
+          ) {
+            reportsRef.current = nextReports;
+            saveUserReports(nextReports);
+            setReports(nextReports);
           }
         } else if (msg.room && isCallRoomId(msg.room)) {
           callIngestRef.current(msg);
@@ -1961,21 +2495,42 @@ export default function App() {
 
   const enrichedMakers = useMemo(() => {
     const allowMoods = preferences.showMoodStatuses !== false;
+    const modMap = adminState.moderation;
     return makers.map((m) => {
       const listening = listeningByUser[m.id];
       const roblox = m.online ? robloxByUser[m.id] : undefined;
       const rawMood = moodStatuses[m.handle.toLowerCase()] ?? m.customMood ?? null;
       const customMood = allowMoods && m.online ? rawMood : null;
       const clearExistingMood = Boolean(m.customMood) && !customMood;
-      if (!listening && !roblox && !customMood && !clearExistingMood) return m;
+      const modEntry = modMap[normalizeHandleKey(m.handle)];
+      const locked = Boolean(modEntry?.locked);
+      const banned = Boolean(modEntry?.banned);
+      const moderationReason = modEntry?.reason;
+      const modChanged =
+        Boolean(m.locked) !== locked ||
+        Boolean(m.banned) !== banned ||
+        m.moderationReason !== moderationReason;
+      if (!listening && !roblox && !customMood && !clearExistingMood && !modChanged) {
+        return m;
+      }
       return {
         ...m,
         ...(listening ? { listeningActivity: listening } : {}),
         ...(roblox ? { robloxActivity: roblox } : {}),
         customMood,
+        locked,
+        banned,
+        moderationReason,
       };
     });
-  }, [makers, listeningByUser, robloxByUser, moodStatuses, preferences.showMoodStatuses]);
+  }, [
+    makers,
+    listeningByUser,
+    robloxByUser,
+    moodStatuses,
+    preferences.showMoodStatuses,
+    adminState.moderation,
+  ]);
 
   const makersById = useMemo(
     () => Object.fromEntries(enrichedMakers.map((m) => [m.id, m])),
@@ -2036,6 +2591,12 @@ export default function App() {
     },
   });
   callIngestRef.current = voiceCall.ingestBackendCallMessage;
+
+  const postCommentingPresence = usePostCommentingPresence({
+    currentUser: me,
+    liveUser,
+    enabled: activeView === 'explore' || Boolean(activePinId),
+  });
 
   useEffect(() => {
     if (activeView === 'watch') {
@@ -2158,6 +2719,9 @@ export default function App() {
         }
         setPreferences((prev) => ({
           ...prev,
+          ...(typeof nextPromptCfg.showEvent === 'boolean'
+            ? { showEvent: nextPromptCfg.showEvent }
+            : {}),
           ...(typeof nextPromptCfg.showQAPrompt === 'boolean'
             ? { showQAPrompt: nextPromptCfg.showQAPrompt }
             : {}),
@@ -2169,6 +2733,20 @@ export default function App() {
             : {}),
         }));
       }
+      const nextAdminState = reconcileAdminStateMessages(adminStateRef.current, msgs);
+      adminStateRef.current = nextAdminState;
+      saveGlobalAdminState(nextAdminState);
+      setAdminState(nextAdminState);
+      const notifyBatch = msgs
+        .map((m) => decodeAdminNotifyMessage(m.body))
+        .filter((x): x is AdminNotifyPayload => Boolean(x));
+      if (notifyBatch.length > 0) {
+        ingestAdminNotifyListRef.current(notifyBatch, true);
+      }
+      const nextReports = reconcileUserReportMessages(reportsRef.current, msgs);
+      reportsRef.current = nextReports;
+      saveUserReports(nextReports);
+      setReports(nextReports);
     };
     void syncStoriesFromRoom();
     const timer = window.setInterval(() => {
@@ -2196,6 +2774,89 @@ export default function App() {
     if (!partner) return null;
     return makersWithActivityById[partner]?.handle ?? partner;
   }, [activeDmThread, makersWithActivityById]);
+
+  const watchViewerCountsByRoom = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const [roomKey, list] of Object.entries(watchParties.participantsByRoom)) {
+      counts[roomKey] = list.length;
+      const normalized = normalizeRoomCode(roomKey);
+      if (normalized) counts[normalized] = list.length;
+    }
+    return counts;
+  }, [watchParties.participantsByRoom]);
+
+  const activeVoiceRooms = useMemo<ActiveVoiceRoomSummary[]>(() => {
+    return VOICE_CHANNELS.map((vc) => {
+      const members = voiceCall.participantsByCallId[vc.id] ?? [];
+      return {
+        id: vc.id,
+        name: vc.name,
+        memberCount: members.length,
+        memberHandles: members.map((m) => m.handle),
+      };
+    }).filter((vc) => vc.memberCount > 0);
+  }, [voiceCall.participantsByCallId]);
+
+  const dailyPromptAnswers = useMemo(
+    () =>
+      pins.filter(
+        (pin) =>
+          pin.tags.some((t) => normalizeTopicTag(t) === 'daily-prompt') ||
+          /#daily-prompt\b/i.test(`${pin.title} ${pin.note}`)
+      ),
+    [pins]
+  );
+
+  // Clean shareable URLs + browser Back/Forward (popstate) support
+  useEffect(() => {
+    if (!routeBootstrappedRef.current) return;
+    if (isHandlingPopStateRef.current) {
+      isHandlingPopStateRef.current = false;
+      return;
+    }
+    const targetUrl = buildRouteUrl({
+      view: activeView,
+      pinId: activePinId,
+      profileHandle: publicProfileHandle,
+      channelId: activeLiveChannelId,
+      dmHandle: activeDmPartnerHandle,
+      watchCode: activeWatchRoomCode,
+    });
+    if (window.location.pathname !== targetUrl) {
+      window.history.pushState(null, '', targetUrl);
+    }
+  }, [
+    activeView,
+    activePinId,
+    publicProfileHandle,
+    activeLiveChannelId,
+    activeDmPartnerHandle,
+    activeWatchRoomCode,
+  ]);
+
+  useEffect(() => {
+    const onPopState = () => {
+      isHandlingPopStateRef.current = true;
+      const parsed = parseLocationRoute(window.location.pathname, window.location.search);
+      setActivePinId(parsed.pinId ?? null);
+      if (parsed.profileHandle) {
+        setPublicProfileHandle(parsed.profileHandle);
+      }
+      if (parsed.channelId) {
+        setActiveLiveChannelId(parsed.channelId);
+      }
+      if (parsed.watchCode) {
+        setPendingWatchInviteCode(parsed.watchCode);
+        setActiveWatchRoomCode(parsed.watchCode);
+      }
+      if (parsed.dmHandle && liveUserRef.current) {
+        openDmRef.current(parsed.dmHandle);
+      }
+      setActiveView(parsed.view);
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
 
   const activeCallParticipants = useMemo(() => {
     if (!voiceCall.activeCall) return [];
@@ -2324,16 +2985,32 @@ export default function App() {
 
   const handleSelectTheme = (themeId: ThemeId) => {
     const themeMeta = STUDIO_THEMES.find((t) => t.id === themeId);
-    setPreferences((prev) => ({
-      ...prev,
-      theme: themeId,
-      accentColor: themeMeta?.swatchAccent ?? prev.accentColor,
-    }));
+    setPreferences((prev) => {
+      const next = {
+        ...prev,
+        theme: themeId,
+        accentColor:
+          themeId === 'legacy'
+            ? '#8C6E58'
+            : themeMeta?.swatchAccent ?? prev.accentColor,
+      };
+      try {
+        window.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(next));
+      } catch {
+        // Ignore storage quota errors
+      }
+      return next;
+    });
   };
 
   const handleCycleTheme = () => {
-    const idx = STUDIO_THEMES.findIndex((t) => t.id === preferences.theme);
-    const next = STUDIO_THEMES[(idx + 1) % STUDIO_THEMES.length];
+    // Only cycle standard themes; Legacy must be chosen manually
+    const cycleableThemes = STUDIO_THEMES.filter((t) => t.id !== 'legacy');
+    const idx = cycleableThemes.findIndex((t) => t.id === preferences.theme);
+    const next =
+      idx === -1
+        ? cycleableThemes[0]
+        : cycleableThemes[(idx + 1) % cycleableThemes.length];
     handleSelectTheme(next.id);
     showToast(`Theme: ${next.name}`);
   };
@@ -2380,6 +3057,7 @@ export default function App() {
 
   const handleToggleLike = async (pinId: string) => {
     if (!requireAuth('like posts')) return;
+    playReactionSound();
     setPins((prev) =>
       prev.map((pin) => {
         if (pin.id !== pinId) return pin;
@@ -2427,6 +3105,10 @@ export default function App() {
     imageUrl?: string
   ) => {
     if (!requireAuth('comment on posts')) return;
+    if (me.locked && !hasAdminAccess(me, Boolean(liveUser))) {
+      showToast('Your account is locked (read-only). Submit an appeal to restore access.');
+      return;
+    }
     const tempId = `c-${Date.now()}`;
     setPins((prev) =>
       prev.map((p) =>
@@ -2747,6 +3429,10 @@ export default function App() {
     tags: string[];
   }) => {
     if (!requireAuth('publish a post')) return;
+    if (me.locked && !hasAdminAccess(me, Boolean(liveUser))) {
+      showToast('Your account is locked (read-only). Submit an appeal to restore access.');
+      return;
+    }
     if (liveUser) {
       const uploadOne = async (raw?: string): Promise<string | null> => {
         if (!raw) return null;
@@ -2775,7 +3461,10 @@ export default function App() {
       }
 
       const mappedPin = mapBackendPostToPin(res.post, liveUser.username);
-      setPins((prev) => [mappedPin, ...prev]);
+      const mergedTags = Array.from(
+        new Set([...(mappedPin.tags ?? []), ...(data.tags ?? [])])
+      );
+      setPins((prev) => [{ ...mappedPin, tags: mergedTags }, ...prev]);
       setActiveView('explore');
       setActiveCategory('all');
       showToast('Published to progressing.online');
@@ -2861,6 +3550,20 @@ export default function App() {
     return true;
   };
 
+  const broadcastAdminState = (next: GlobalAdminState) => {
+    const merged = mergeGlobalAdminState(adminStateRef.current, next);
+    adminStateRef.current = merged;
+    saveGlobalAdminState(merged);
+    setAdminState(merged);
+    if (liveUser) {
+      void sendChatMessageRest({
+        room: STUDIO_STORIES_ROOM,
+        author: liveUser.username,
+        body: encodeAdminStateEvent(merged),
+      }).catch(() => {});
+    }
+  };
+
   const handleToggleMemberBadge = async (makerId: string, badgeId: string) => {
     if (!requireAuth('edit member badges')) return false;
     const target = makers.find((m) => m.id === makerId);
@@ -2870,6 +3573,7 @@ export default function App() {
     const nextBadges = hasBadge
       ? prevBadges.filter((b) => b !== badgeId)
       : [...prevBadges, badgeId];
+    const badgeLabel = BADGE_DEFINITIONS[badgeId]?.label ?? badgeId;
     setMakers((prev) =>
       prev.map((m) => (m.id === makerId ? { ...m, badges: nextBadges } : m))
     );
@@ -2883,12 +3587,298 @@ export default function App() {
         return false;
       }
     }
-    showToast(
-      hasBadge
-        ? `Removed badge from @${target.handle}`
-        : `Awarded badge to @${target.handle}`
-    );
+    if (!hasBadge) {
+      const notifyPayload: AdminNotifyPayload = {
+        id: `badge-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+        kind: 'badge',
+        header: `You've been awarded "${badgeLabel}"!`,
+        badgeId,
+        badgeLabel,
+        recipients: [normalizeHandleKey(target.handle)],
+        actorHandle: normalizeHandleKey(me.handle) || 'progress',
+        actorName: me.name,
+        createdAtMs: Date.now(),
+      };
+      ingestAdminNotifyList([notifyPayload], true);
+      if (liveUser) {
+        void sendChatMessageRest({
+          room: STUDIO_STORIES_ROOM,
+          author: liveUser.username,
+          body: encodeAdminNotifyEvent(notifyPayload),
+        }).catch(() => {});
+      }
+      if (!isNotifyTargetedToHandle(notifyPayload, me.handle)) {
+        showToast(`Awarded "${badgeLabel}" to @${target.handle}`);
+      }
+    } else {
+      showToast(`Removed "${badgeLabel}" from @${target.handle}`);
+    }
     return true;
+  };
+
+  const handleToggleMemberLock = (
+    makerId: string,
+    locked: boolean,
+    reason?: string
+  ) => {
+    if (!requireAuth('lock members')) return;
+    const target = makers.find((m) => m.id === makerId);
+    if (!target) return;
+    if (liveUser && target.backendId) {
+      void toggleBackendUserLock(target.backendId, locked).catch(() => {});
+    }
+    const key = normalizeHandleKey(target.handle);
+    const prevEntry = adminStateRef.current.moderation[key];
+    const now = Date.now();
+    broadcastAdminState({
+      ...adminStateRef.current,
+      moderation: {
+        ...adminStateRef.current.moderation,
+        [key]: {
+          ...prevEntry,
+          locked,
+          reason: locked ? reason : prevEntry?.banned ? prevEntry.reason : undefined,
+          updatedAtMs: now,
+          updatedBy: me.handle,
+        },
+      },
+      updatedAtMs: now,
+    });
+    showToast(locked ? `Locked @${target.handle}` : `Unlocked @${target.handle}`);
+  };
+
+  const handleToggleMemberBan = (
+    makerId: string,
+    banned: boolean,
+    reason?: string
+  ) => {
+    if (!requireAuth('ban members')) return;
+    const target = makers.find((m) => m.id === makerId);
+    if (!target) return;
+    if (liveUser && target.backendId) {
+      void (banned
+        ? banBackendUser(target.backendId)
+        : unbanBackendUser(target.backendId)
+      ).catch(() => {});
+    }
+    const key = normalizeHandleKey(target.handle);
+    const prevEntry = adminStateRef.current.moderation[key];
+    const now = Date.now();
+    broadcastAdminState({
+      ...adminStateRef.current,
+      moderation: {
+        ...adminStateRef.current.moderation,
+        [key]: {
+          ...prevEntry,
+          banned,
+          reason: banned ? reason : prevEntry?.locked ? prevEntry.reason : undefined,
+          updatedAtMs: now,
+          updatedBy: me.handle,
+        },
+      },
+      updatedAtMs: now,
+    });
+    showToast(banned ? `Banned @${target.handle}` : `Unbanned @${target.handle}`);
+  };
+
+  const handleUpdateMaintenance = (enabled: boolean) => {
+    if (!requireAuth('toggle maintenance mode')) return;
+    if (!isOwnerRole(me, Boolean(liveUser))) {
+      showToast('Only the owner can toggle maintenance mode.');
+      return;
+    }
+    if (liveUser) {
+      void setBackendMaintenance(enabled).catch(() => {});
+    }
+    const now = Date.now();
+    broadcastAdminState({
+      ...adminStateRef.current,
+      maintenance: {
+        enabled,
+        updatedAtMs: now,
+        updatedBy: me.handle,
+      },
+      updatedAtMs: now,
+    });
+    showToast(enabled ? 'Maintenance mode enabled' : 'Maintenance mode disabled');
+  };
+
+  const handleUpdateAnnouncement = (
+    announcement: {
+      enabled: boolean;
+      title: string;
+      body?: string;
+      tone: AnnouncementTone;
+      dismissible: boolean;
+    } | null
+  ) => {
+    if (!requireAuth('update hint pop up')) return;
+    const now = Date.now();
+    const nextAnn = announcement
+      ? {
+          id: `ann-${now}`,
+          ...announcement,
+          tone: normalizeHintColor(announcement.tone),
+          updatedAtMs: now,
+          updatedBy: me.handle,
+        }
+      : {
+          id: `ann-cleared-${now}`,
+          title: '',
+          body: '',
+          tone: 'blue' as AnnouncementTone,
+          dismissible: true,
+          enabled: false,
+          updatedAtMs: now,
+          updatedBy: me.handle,
+        };
+    if (nextAnn.enabled) {
+      setDismissedAnnouncementId(null);
+      saveDismissedAnnouncementId(null);
+    }
+    broadcastAdminState({
+      ...adminStateRef.current,
+      announcement: nextAnn,
+      updatedAtMs: now,
+    });
+    showToast(nextAnn.enabled ? 'Hint pop up published' : 'Hint pop up cleared');
+  };
+
+  const handleSendAdminNotification = (payload: {
+    header: string;
+    body?: string;
+    recipients: 'everyone' | string[];
+    asSystem?: boolean;
+  }) => {
+    if (!requireAuth('send notifications')) return;
+    const senderIsOwner = isOwnerRole(me, Boolean(liveUser));
+    const myHandleKey = normalizeHandleKey(me.handle) || 'progress';
+
+    if (payload.recipients === 'everyone' && !senderIsOwner) {
+      const existingUntil = everyoneCooldowns[myHandleKey] ?? 0;
+      if (existingUntil > Date.now()) {
+        showToast('@everyone is still on cooldown. Pick individual users instead.');
+        return;
+      }
+      const nextUntil = Date.now() + EVERYONE_NOTIFY_COOLDOWN_MS;
+      const updatedMap = saveNotifyEveryoneCooldown(myHandleKey, nextUntil);
+      setEveryoneCooldowns(updatedMap);
+    }
+
+    const notif: AdminNotifyPayload = {
+      id: `adm-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      kind: 'broadcast',
+      header: payload.header.trim(),
+      ...(payload.body?.trim() ? { body: payload.body.trim() } : {}),
+      recipients:
+        payload.recipients === 'everyone'
+          ? 'everyone'
+          : payload.recipients.map(normalizeHandleKey),
+      actorHandle: myHandleKey,
+      actorName: me.name,
+      asSystem: senderIsOwner ? Boolean(payload.asSystem) : false,
+      createdAtMs: Date.now(),
+    };
+    ingestAdminNotifyList([notif], true);
+    if (liveUser) {
+      void sendChatMessageRest({
+        room: STUDIO_STORIES_ROOM,
+        author: liveUser.username,
+        body: encodeAdminNotifyEvent(notif),
+      }).catch(() => {});
+    }
+    if (!isNotifyTargetedToHandle(notif, me.handle)) {
+      showToast(
+        notif.recipients === 'everyone'
+          ? 'Notification sent to @everyone'
+          : `Notification sent to ${notif.recipients.length} ${
+              notif.recipients.length === 1 ? 'user' : 'users'
+            }`
+      );
+    }
+  };
+
+  const handleSubmitReport = (payload: {
+    targetType: ReportTargetType;
+    targetId: string;
+    targetLabel: string;
+    targetHandle?: string;
+    reason: string;
+    details?: string;
+  }) => {
+    if (!requireAuth('submit a report')) return;
+    const report: UserReport = {
+      id: `rep-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      targetType: payload.targetType,
+      targetId: payload.targetId,
+      targetLabel: payload.targetLabel,
+      targetHandle: payload.targetHandle,
+      reason: payload.reason,
+      details: payload.details,
+      reporterHandle: normalizeHandleKey(me.handle) || 'guest',
+      source: 'local',
+      status: 'open',
+      createdAtMs: Date.now(),
+    };
+    setReports((prev) => {
+      const next = [report, ...prev];
+      reportsRef.current = next;
+      saveUserReports(next);
+      return next;
+    });
+    if (liveUser) {
+      if (payload.targetType === 'chat') {
+        void submitBackendChatReport({
+          messageId: payload.targetId,
+          author: payload.targetHandle || '',
+          body: payload.details || payload.targetLabel,
+          room: activeLiveChannelId || 'global',
+          reason: payload.reason,
+        }).catch(() => {});
+      }
+      void sendChatMessageRest({
+        room: STUDIO_STORIES_ROOM,
+        author: liveUser.username,
+        body: encodeUserReportEvent(report),
+      }).catch(() => {});
+    }
+    showToast('Report submitted to moderators');
+  };
+
+  const handleUpdateReportStatus = (reportId: string, status: ReportStatus) => {
+    if (!requireAuth('update reports')) return;
+    const target = reportsRef.current.find((r) => r.id === reportId);
+    const resolvedAtMs = Date.now();
+    setReports((prev) => {
+      const next = prev.map((r) =>
+        r.id === reportId
+          ? { ...r, status, resolvedAtMs, resolvedBy: me.handle }
+          : r
+      );
+      reportsRef.current = next;
+      saveUserReports(next);
+      return next;
+    });
+    if (liveUser) {
+      if (target?.source === 'backend' && (status === 'resolved' || status === 'dismissed')) {
+        const rawId = reportId.replace(/^bchat-/, '');
+        void updateBackendChatReport(
+          rawId,
+          status === 'resolved' ? 'resolve' : 'ignore'
+        ).catch(() => {});
+      }
+      void sendChatMessageRest({
+        room: STUDIO_STORIES_ROOM,
+        author: liveUser.username,
+        body: encodeReportStatusEvent({
+          reportId,
+          status,
+          resolvedAtMs,
+          resolvedBy: me.handle,
+        }),
+      }).catch(() => {});
+    }
+    showToast(`Report marked ${status}`);
   };
 
   const broadcastGlobalPromptConfig = (patch: Partial<GlobalPromptConfig>) => {
@@ -2925,15 +3915,26 @@ export default function App() {
       }
       return next;
     });
-    if (patch.showQAPrompt !== undefined || patch.showPrompt2 !== undefined) {
+    if (
+      patch.showEvent !== undefined ||
+      patch.showQAPrompt !== undefined ||
+      patch.showPrompt2 !== undefined
+    ) {
       broadcastGlobalPromptConfig({
+        ...(patch.showEvent !== undefined ? { showEvent: patch.showEvent } : {}),
         ...(patch.showQAPrompt !== undefined ? { showQAPrompt: patch.showQAPrompt } : {}),
         ...(patch.showPrompt2 !== undefined ? { showPrompt2: patch.showPrompt2 } : {}),
         ...(patch.showPromptBanner !== undefined
           ? { showPromptBanner: patch.showPromptBanner }
           : {}),
       });
-      if (patch.showQAPrompt !== undefined) {
+      if (patch.showEvent !== undefined) {
+        showToast(
+          patch.showEvent
+            ? 'Event enabled for everyone'
+            : 'Event disabled for everyone'
+        );
+      } else if (patch.showQAPrompt !== undefined) {
         showToast(
           patch.showQAPrompt
             ? 'Q&A enabled for everyone'
@@ -3239,6 +4240,10 @@ export default function App() {
     channelId: string,
     payload: ChatSendPayload
   ) => {
+    if (me.locked && !hasAdminAccess(me, Boolean(liveUser))) {
+      showToast('Your account is locked (read-only). Submit an appeal to restore access.');
+      return;
+    }
     const hasContent = Boolean(
       payload.text?.trim() ||
         payload.stickerUrl ||
@@ -3651,6 +4656,10 @@ export default function App() {
   };
 
   const handleSendDm = async (threadId: string, payload: ChatSendPayload) => {
+    if (me.locked && !hasAdminAccess(me, Boolean(liveUser))) {
+      showToast('Your account is locked (read-only). Submit an appeal to restore access.');
+      return;
+    }
     const hasContent = Boolean(
       payload.text?.trim() ||
         payload.stickerUrl ||
@@ -3786,21 +4795,6 @@ export default function App() {
   const handleRemoveFailedDmMessage = (threadId: string, messageId: string) => {
     delete failedDmPayloadsRef.current[messageId];
     setDmThreads((prev) => removeDmMessage(prev, threadId, messageId));
-  };
-
-  const handleSendWatchChat = (text: string, stickerUrl?: string) => {
-    const timeStr = formatClockTime(new Date().toISOString());
-    setWatchChat((prev) => [
-      ...prev,
-      {
-        id: `wc-${Date.now()}`,
-        authorId: me.id,
-        authorName: me.name,
-        text,
-        stickerUrl,
-        createdAt: timeStr,
-      },
-    ]);
   };
 
   const handleOpenNotification = (item: NotificationItem) => {
@@ -3944,10 +4938,90 @@ export default function App() {
   };
 
   const activePin = activePinId ? pinsById[activePinId] ?? null : null;
+  const meIsAdmin = hasAdminAccess(me, Boolean(liveUser));
+  const meIsBanned = Boolean(me.banned) && !meIsAdmin;
+  const meIsLocked = Boolean(me.locked) && !meIsAdmin;
+  const maintenanceActive = Boolean(adminState.maintenance.enabled);
+  const myEveryoneCooldownUntilMs =
+    everyoneCooldowns[normalizeHandleKey(me.handle)] ?? 0;
+  const activeAnnouncement =
+    adminState.announcement?.enabled &&
+    adminState.announcement.title.trim() &&
+    !(
+      adminState.announcement.dismissible &&
+      dismissedAnnouncementId === adminState.announcement.id
+    )
+      ? adminState.announcement
+      : null;
+
+  const hintColorStyle = activeAnnouncement
+    ? (() => {
+        const c = normalizeHintColor(activeAnnouncement.tone);
+        if (c === 'yellow') {
+          return {
+            bg: '#fef08a',
+            border: '#eab308',
+            text: '#422006',
+            dot: '#ca8a04',
+          };
+        }
+        if (c === 'red') {
+          return {
+            bg: '#fee2e2',
+            border: '#ef4444',
+            text: '#450a0a',
+            dot: '#dc2626',
+          };
+        }
+        if (c === 'green') {
+          return {
+            bg: '#dcfce7',
+            border: '#22c55e',
+            text: '#052e16',
+            dot: '#16a34a',
+          };
+        }
+        return {
+          bg: '#dbeafe',
+          border: '#3b82f6',
+          text: '#172554',
+          dot: '#2563eb',
+        };
+      })()
+    : null;
 
   return (
-    <div className="min-h-screen flex w-full">
+    <div
+      className={`min-h-screen w-full relative ${
+        maintenanceActive ? 'pt-9' : ''
+      }`}
+    >
+      {/* Top Maintenance Banner — overrides everything */}
+      {maintenanceActive && (
+        <div
+          role="alert"
+          className="fixed top-0 inset-x-0 z-[200] h-9 px-4 flex items-center justify-center border-b-2 border-black shadow-md"
+          style={{
+            backgroundColor: '#facc15',
+            color: '#000000',
+          }}
+        >
+          <span className="text-xs sm:text-sm font-black tracking-[0.08em] uppercase text-center truncate">
+            CURRENTLY UNDER MAINTENANCE.
+          </span>
+        </div>
+      )}
+
+      <div className="min-h-screen flex w-full">
       {/* Left Navigation Sidebar */}
+      <div
+        className={
+          meIsBanned && !isDemoMode
+            ? 'opacity-55 pointer-events-none select-none cursor-not-allowed'
+            : 'contents'
+        }
+        aria-hidden={meIsBanned && !isDemoMode ? true : undefined}
+      >
       <LeftSidebar
         activeView={activeView}
         unreadNotifications={unreadNotifications}
@@ -3956,6 +5030,7 @@ export default function App() {
         me={me}
         isLiveSession={Boolean(liveUser)}
         isDemoMode={isDemoMode}
+        showEventBanner={preferences.showEvent !== false}
         mobileOpen={mobileMenuOpen}
         onCloseMobile={() => setMobileMenuOpen(false)}
         onNavigate={(view) => setActiveView(view)}
@@ -3990,12 +5065,17 @@ export default function App() {
         }}
         onOpenActiveCall={handleOpenActiveCall}
       />
+      </div>
 
       {/* Center Workspace */}
       <div className="flex-1 min-w-0 flex flex-col">
         {/* Top Search & Quick Controls Bar */}
         <header
-          className="sticky top-0 z-30 h-14 px-3.5 sm:px-6 border-b flex items-center justify-between gap-2 sm:gap-4 backdrop-blur-md"
+          className={`sticky top-0 z-30 h-14 px-3.5 sm:px-6 border-b flex items-center justify-between gap-2 sm:gap-4 backdrop-blur-md ${
+            meIsBanned && !isDemoMode
+              ? 'opacity-55 pointer-events-none select-none cursor-not-allowed'
+              : ''
+          }`}
           style={{
             backgroundColor: 'color-mix(in srgb, var(--studio-surface) 88%, transparent)',
             borderColor: 'var(--studio-border)',
@@ -4102,13 +5182,167 @@ export default function App() {
               style={{ borderColor: 'var(--studio-border)' }}
             >
               <Users size={14} />
-              <span>{onlineMakers.length}</span>
+              <span>{meIsBanned && !isDemoMode ? '-' : onlineMakers.length}</span>
             </button>
           </div>
         </header>
 
+        {/* Network Offline Banner */}
+        {!isBrowserOnline && !isDemoMode && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="px-4 sm:px-6 py-2 border-b flex items-center justify-center gap-2 text-xs font-medium"
+            style={{
+              backgroundColor: 'var(--studio-surface-muted)',
+              borderColor: 'var(--studio-border)',
+              color: 'var(--studio-ink)',
+            }}
+          >
+            <WifiOff size={13} style={{ color: 'var(--studio-accent)' }} />
+            <span>You&apos;re offline. Showing cached posts — waiting to reconnect.</span>
+          </div>
+        )}
+
+        {/* Hint pop up Banner */}
+        {activeAnnouncement && hintColorStyle && (
+          <div
+            role="region"
+            aria-label="Hint pop up"
+            className="px-4 sm:px-6 pt-3 flex justify-center"
+          >
+            <div
+              className="w-full max-w-2xl px-3.5 py-2 rounded-2xl border flex items-center justify-between gap-2.5 text-xs shadow-xs"
+              style={{
+                backgroundColor: hintColorStyle.bg,
+                borderColor: hintColorStyle.border,
+                color: hintColorStyle.text,
+              }}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <span
+                  className="w-2 h-2 rounded-full shrink-0"
+                  style={{ backgroundColor: hintColorStyle.dot }}
+                />
+                <div className="min-w-0 truncate">
+                  <span className="font-semibold">{activeAnnouncement.title}</span>
+                  {activeAnnouncement.body && (
+                    <span className="ml-1.5 opacity-85">{activeAnnouncement.body}</span>
+                  )}
+                </div>
+              </div>
+              {activeAnnouncement.dismissible && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDismissedAnnouncementId(activeAnnouncement.id);
+                    saveDismissedAnnouncementId(activeAnnouncement.id);
+                  }}
+                  aria-label="Dismiss hint pop up"
+                  className="p-0.5 rounded hover:opacity-70 cursor-pointer shrink-0"
+                >
+                  <X size={13} />
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {/* Locked Account Read-Only Banner */}
+        {meIsLocked && (
+          <div className="px-4 sm:px-6 py-2.5 border-b bg-red-500/10 border-red-500/30 flex flex-wrap items-center justify-between gap-2 text-xs text-red-700 dark:text-red-300">
+            <div className="flex items-center gap-2">
+              <Lock size={13} className="shrink-0" />
+              <span>
+                <strong>Your account is locked</strong> (read-only mode).
+                {me.moderationReason ? ` Reason: "${me.moderationReason}"` : ''}
+              </span>
+            </div>
+            <a
+              href={APPEAL_FORM_URL}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 font-semibold underline shrink-0"
+            >
+              <span>Appeal</span>
+              <ExternalLink size={11} />
+            </a>
+          </div>
+        )}
+
         {/* Main View Canvas */}
         <main className="flex-1 p-4 sm:p-6">
+          {meIsBanned && !isDemoMode ? (
+            <div className="max-w-xl mx-auto py-20 px-5 text-center space-y-5">
+              <div className="max-w-[260px] mx-auto">
+                <img
+                  src="/assets/aistudio/dead_9c73cee1.png"
+                  alt="Account banned illustration"
+                  className="w-full h-auto object-contain select-none"
+                  draggable={false}
+                />
+              </div>
+              <h1
+                className="font-display text-3xl sm:text-[32px] font-bold tracking-tight"
+                style={{ color: 'var(--studio-ink)' }}
+              >
+                This account has been banned
+              </h1>
+              <p
+                className="text-[15px] leading-relaxed"
+                style={{ color: 'var(--studio-ink-muted)' }}
+              >
+                Your account has been suspended for violating our community guidelines. If you
+                believe this was a mistake, you&apos;re welcome to submit an appeal and we&apos;ll
+                take a look.
+              </p>
+              {me.moderationReason?.trim() && (
+                <p
+                  className="text-xs font-mono-tabular"
+                  style={{ color: 'var(--studio-ink-muted)' }}
+                >
+                  Reason: {me.moderationReason.trim()}
+                </p>
+              )}
+              <div className="flex flex-col items-center gap-3 pt-2">
+                <a
+                  href={APPEAL_FORM_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-semibold studio-smooth"
+                  style={{
+                    backgroundColor: 'var(--studio-accent)',
+                    color: 'var(--studio-accent-ink)',
+                  }}
+                >
+                  <span>Submit an appeal</span>
+                  <ExternalLink size={14} />
+                </a>
+                {liveUser && (
+                  <button
+                    type="button"
+                    onClick={handleSignOut}
+                    className="text-xs font-medium underline cursor-pointer opacity-75 hover:opacity-100"
+                    style={{ color: 'var(--studio-ink-muted)' }}
+                  >
+                    Sign out
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+          <>
+          <ChunkErrorBoundary key={activeView}>
+            <Suspense
+              fallback={
+                <div
+                  className="max-w-4xl mx-auto py-14 text-center text-xs font-mono-tabular"
+                  style={{ color: 'var(--studio-ink-muted)' }}
+                >
+                  Loading view…
+                </div>
+              }
+            >
           {activeView === 'explore' && (
             <ExploreFeedView
               pins={pins}
@@ -4117,20 +5351,38 @@ export default function App() {
               currentUser={me}
               stories={stories}
               viewedStoryIds={viewedStoryIds}
-              canPostStory={!isGuestLive}
+              canPostStory={false}
+              isDemoMode={isDemoMode}
               boards={boards}
               activeCategory={activeCategory}
+              activeTopic={activeTopic}
               searchQuery={searchQuery}
               preferences={preferences}
               dailyPromptQuestion={liveDailyPrompt}
+              promptAnswersCount={dailyPromptAnswers.length}
+              liveWatchParties={watchParties.parties}
+              watchViewerCountsByRoom={watchViewerCountsByRoom}
+              activeVoiceRooms={activeVoiceRooms}
+              commentersByPinId={postCommentingPresence.commentersByPinId}
               loading={liveLoading && !isDemoMode}
+              loadError={liveLoadError && !isDemoMode}
+              onRetryLoad={() => {
+                setLiveLoadError(false);
+                if (liveUser) {
+                  void hydrateLiveWorkspace(liveUser);
+                } else {
+                  void hydratePublicWorkspace();
+                }
+              }}
               onSelectCategory={setActiveCategory}
+              onSelectTopic={setActiveTopic}
               onChangeColumns={(cols) =>
                 setPreferences((prev) => ({ ...prev, masonryColumns: cols }))
               }
               onResetSearch={() => {
                 setSearchQuery('');
                 setActiveCategory('all');
+                setActiveTopic(null);
               }}
               onOpenPin={handleOpenPin}
               onToggleLike={handleToggleLike}
@@ -4138,9 +5390,28 @@ export default function App() {
               onOpenMaker={handleOpenPublicProfile}
               onOpenComposer={() => {
                 if (!requireAuth('log progress')) return;
+                setComposerPromptContext(null);
                 setComposerOpen(true);
               }}
-              onJoinWatchTogether={() => setActiveView('watch')}
+              onAnswerDailyPrompt={() => {
+                if (!requireAuth('answer the daily prompt')) return;
+                setComposerPromptContext(liveDailyPrompt || DAILY_PROMPT.question);
+                setComposerOpen(true);
+              }}
+              onOpenPromptThread={() => setPromptThreadOpen(true)}
+              onJoinWatchTogether={(partyCode) => {
+                if (partyCode) {
+                  watchParties.selectOrJoinParty(partyCode);
+                  setActiveWatchRoomCode(partyCode);
+                }
+                setActiveView('watch');
+              }}
+              onJoinVoiceChannel={(channelId) => {
+                if (!requireAuth('join voice channels')) return;
+                setSelectedVoiceChannelId(channelId);
+                setActiveView('channels');
+                void voiceCall.joinVoiceChannel(channelId);
+              }}
               onOpenStoryComposer={() => {
                 showToast('Stories are coming soon!');
               }}
@@ -4402,6 +5673,51 @@ export default function App() {
               onExitDemo={handleExitDemo}
               onResetDemo={handleResetDemo}
               onOpenExplore={() => setActiveView('explore')}
+              onOpenAdminPage={() => setActiveView('admin')}
+            />
+          )}
+
+          {activeView === 'admin' && (
+            <AdminPageView
+              me={me}
+              makers={Object.values(makersById)}
+              pins={pins}
+              preferences={preferences}
+              dailyPrompt={liveDailyPrompt}
+              maintenance={adminState.maintenance}
+              announcement={adminState.announcement}
+              reports={reports}
+              reportsLoading={reportsLoading}
+              sentNotifications={sentAdminNotifs}
+              everyoneCooldownUntilMs={myEveryoneCooldownUntilMs}
+              isLiveSession={Boolean(liveUser)}
+              isDemoMode={isDemoMode}
+              canReturnToLive={Boolean(savedLiveUser)}
+              onBackToSettings={() => {
+                setProfileInitialTab('settings');
+                setProfileInitialSettingsTab('profile');
+                setActiveView('profile');
+              }}
+              onOpenPin={handleOpenPin}
+              onDeletePin={handleDeletePin}
+              onOpenPublicProfile={handleOpenPublicProfile}
+              onUpdateMemberRole={handleUpdateMemberRole}
+              onToggleMemberBadge={handleToggleMemberBadge}
+              onToggleMemberLock={handleToggleMemberLock}
+              onToggleMemberBan={handleToggleMemberBan}
+              onUpdateDailyPrompt={handleUpdateDailyPrompt}
+              onUpdatePreferences={handleUpdatePreferences}
+              onUpdateMaintenance={handleUpdateMaintenance}
+              onUpdateAnnouncement={handleUpdateAnnouncement}
+              onSendNotification={handleSendAdminNotification}
+              onUpdateReportStatus={handleUpdateReportStatus}
+              onRefreshReports={() => {
+                void syncBackendReports();
+              }}
+              onEnterDemo={handleEnterDemo}
+              onExitDemo={handleExitDemo}
+              onResetDemo={handleResetDemo}
+              onOpenExplore={() => setActiveView('explore')}
             />
           )}
 
@@ -4422,7 +5738,20 @@ export default function App() {
               onToggleFollow={handleToggleFollow}
               onStartDM={handleOpenDMWithMaker}
               onOpenPublicProfile={handleOpenPublicProfile}
+              onReportUser={(maker) => {
+                if (!requireAuth('report a member')) return;
+                setReportTarget({
+                  targetType: 'user',
+                  targetId: maker.id,
+                  targetLabel: `${maker.name} (@${maker.handle})`,
+                  targetHandle: maker.handle,
+                });
+              }}
             />
+          )}
+            </Suspense>
+          </ChunkErrorBoundary>
+          </>
           )}
         </main>
       </div>
@@ -4435,6 +5764,7 @@ export default function App() {
         selectedMakerId={selectedMakerId}
         mobileOpen={mobileOnlineOpen}
         desktopOpen={desktopRailOpen}
+        disabled={meIsBanned && !isDemoMode}
         onCloseMobile={() => setMobileOnlineOpen(false)}
         onCloseDesktop={() => setDesktopRailVisibility(false)}
         onSelectMaker={setSelectedMakerId}
@@ -4449,6 +5779,8 @@ export default function App() {
       />
 
       {/* Modals & Drawers */}
+      <ChunkErrorBoundary fallbackTitle="Dialog failed to load">
+        <Suspense fallback={null}>
       {activePin && (
         <PinDetailModal
           pin={activePin}
@@ -4464,12 +5796,54 @@ export default function App() {
           onOpenDM={handleOpenDMWithMaker}
           onOpenMaker={handleOpenPublicProfile}
           onDeletePin={handleDeletePin}
+          onSelectTopic={(tag) => {
+            setActiveTopic(tag);
+            setActivePinId(null);
+            setActiveView('explore');
+          }}
+          onCommentingChange={postCommentingPresence.reportCommentingActivity}
+          onReportPin={(pin) => {
+            if (!requireAuth('report a post')) return;
+            const author = makersById[pin.authorId];
+            setReportTarget({
+              targetType: 'pin',
+              targetId: pin.id,
+              targetLabel: pin.title || 'Untitled entry',
+              targetHandle: author?.handle ?? pin.authorId,
+            });
+          }}
         />
       )}
 
+      <DailyPromptThreadModal
+        open={promptThreadOpen}
+        question={liveDailyPrompt || DAILY_PROMPT.question}
+        dateLabel={isDemoMode ? DAILY_PROMPT.dateLabel : 'Daily Studio Prompt'}
+        answers={dailyPromptAnswers}
+        makersById={makersWithActivityById}
+        onClose={() => setPromptThreadOpen(false)}
+        onAddAnswer={() => {
+          if (!requireAuth('answer the daily prompt')) return;
+          setComposerPromptContext(liveDailyPrompt || DAILY_PROMPT.question);
+          setComposerOpen(true);
+        }}
+        onOpenPin={handleOpenPin}
+        onToggleLike={handleToggleLike}
+        onOpenMaker={handleOpenPublicProfile}
+        onSelectTopic={(tag) => {
+          setActiveTopic(tag);
+          setActiveView('explore');
+        }}
+      />
+
       <ComposePinModal
         open={composerOpen}
-        onClose={() => setComposerOpen(false)}
+        makers={makersWithWatchActivity}
+        promptQuestion={composerPromptContext}
+        onClose={() => {
+          setComposerOpen(false);
+          setComposerPromptContext(null);
+        }}
         onCreatePin={handleCreatePin}
       />
 
@@ -4530,6 +5904,7 @@ export default function App() {
         onReplyToStory={handleReplyToStory}
         onOpenProfile={handleOpenPublicProfile}
         onOpenComposer={() => {
+          setStoryViewerAuthor(null);
           showToast('Stories are coming soon!');
         }}
       />
@@ -4599,12 +5974,82 @@ export default function App() {
         />
       )}
 
+      {/* User / Post Report Modal */}
+      <ReportModal
+        open={Boolean(reportTarget)}
+        targetType={reportTarget?.targetType ?? 'pin'}
+        targetId={reportTarget?.targetId ?? ''}
+        targetLabel={reportTarget?.targetLabel ?? ''}
+        targetHandle={reportTarget?.targetHandle}
+        onClose={() => setReportTarget(null)}
+        onSubmit={handleSubmitReport}
+      />
+        </Suspense>
+      </ChunkErrorBoundary>
+
+      {/* Top-Center Rich Notification Banner (Admin Notify & Badge Awards) */}
+      {toastBanner && (() => {
+        const showActorAvatar =
+          toastBanner.kind !== 'badge' && !toastBanner.isSystem && Boolean(toastBanner.actorHandle);
+        const actorMaker = showActorAvatar
+          ? Object.values(makersById).find(
+              (m) => m.handle.toLowerCase() === toastBanner.actorHandle!.toLowerCase()
+            )
+          : undefined;
+        return (
+          <div
+            role="status"
+            aria-live="polite"
+            className={`fixed left-1/2 -translate-x-1/2 z-[150] w-full max-w-sm px-4 py-3 rounded-2xl border shadow-2xl flex items-start gap-3 animate-modal-enter ${
+              maintenanceActive ? 'top-12' : 'top-4'
+            }`}
+            style={{
+              backgroundColor: 'var(--studio-surface)',
+              color: 'var(--studio-ink)',
+              borderColor:
+                toastBanner.kind === 'badge'
+                  ? 'rgba(245, 158, 11, 0.5)'
+                  : 'var(--studio-accent)',
+            }}
+          >
+            {showActorAvatar ? (
+              <div className="shrink-0 mt-0.5">
+                <MakerAvatar maker={actorMaker} size="md" />
+              </div>
+            ) : toastBanner.kind === 'badge' ? (
+              <Award size={16} className="text-amber-500 shrink-0 mt-0.5" />
+            ) : null}
+            <div className="min-w-0 flex-1 text-left">
+              <div className="text-xs font-bold leading-snug">{toastBanner.header}</div>
+              {toastBanner.body && (
+                <div
+                  className="text-[11px] leading-relaxed mt-0.5 whitespace-pre-wrap"
+                  style={{ color: 'var(--studio-ink-muted)' }}
+                >
+                  {toastBanner.body}
+                </div>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setToastBanner(null)}
+              aria-label="Dismiss notification"
+              className="p-1 rounded-lg hover:opacity-70 cursor-pointer shrink-0"
+            >
+              <X size={13} />
+            </button>
+          </div>
+        );
+      })()}
+
       {/* Top-Center Action Feedback Toast */}
-      {toastText && (
+      {toastText && !toastBanner && (
         <div
           role="status"
           aria-live="polite"
-          className="fixed top-4 left-1/2 -translate-x-1/2 z-[70] px-4 py-2.5 rounded-xl border text-xs font-semibold shadow-xl max-w-[90vw] text-center animate-modal-enter"
+          className={`fixed left-1/2 -translate-x-1/2 z-[140] px-4 py-2.5 rounded-xl border text-xs font-semibold shadow-xl max-w-[90vw] text-center animate-modal-enter ${
+            maintenanceActive ? 'top-12' : 'top-4'
+          }`}
           style={{
             backgroundColor: 'var(--studio-ink)',
             color: 'var(--studio-surface)',
@@ -4614,6 +6059,7 @@ export default function App() {
           {toastText}
         </div>
       )}
+      </div>
     </div>
   );
 }

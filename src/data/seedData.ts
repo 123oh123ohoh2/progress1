@@ -62,6 +62,14 @@ export const STUDIO_THEMES: ThemeMeta[] = [
     swatchAccent: '#E07A5F',
     mode: 'dark',
   },
+  {
+    id: 'legacy',
+    name: 'Legacy',
+    swatchBg: '#FAF5EE',
+    swatchSurface: '#FFFFFF',
+    swatchAccent: '#8C6E58',
+    mode: 'light',
+  },
 ];
 
 export const ACCENT_PRESETS = [
@@ -316,7 +324,7 @@ export const SEED_PINS: ProgressPin[] = [
     likes: 47,
     likedByMe: false,
     saves: 19,
-    tags: ['keyboards', 'hardware', 'desk'],
+    tags: ['keyboards', 'hardware', 'desk', 'daily-prompt'],
     comments: [
       {
         id: 'c1',
@@ -398,7 +406,7 @@ export const SEED_PINS: ProgressPin[] = [
     likes: 34,
     likedByMe: false,
     saves: 17,
-    tags: ['motion', 'css', 'ui'],
+    tags: ['motion', 'css', 'ui', 'daily-prompt'],
     comments: [],
   },
   {

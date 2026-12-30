@@ -12,6 +12,13 @@ import {
   playDmSound,
   playReactionSound,
   playListenTogetherSound,
+  playNotificationSound,
+  playCallJoinSound,
+  playCallLeaveSound,
+  playCallMuteSound,
+  playCallUnmuteSound,
+  playCallDeafenSound,
+  playCallUndeafenSound,
 } from './soundEffects';
 
 test('soundEffects: default config fallback in node environment', () => {
@@ -30,6 +37,9 @@ test('soundEffects: setSoundConfig clamps volume correctly', () => {
 
   const c3 = setSoundConfig({ volume: 0.75 });
   assert.equal(c3.volume, 0.75);
+
+  setSoundVolume(0.45);
+  assert.equal(getSoundVolume(), 0.45);
 });
 
 test('soundEffects: toggleSoundEnabled flips boolean state', () => {
@@ -49,10 +59,25 @@ test('soundEffects: playSound runs safely without throwing in headless/node envi
     playSound('reaction');
     playSound('listen_together');
     playSound('notification');
+    playSound('call_join');
+    playSound('call_leave');
+    playSound('call_mute');
+    playSound('call_unmute');
+    playSound('call_deafen');
+    playSound('call_undeafen');
+    playSound('call_ring_in');
+    playSound('call_ring_out');
     playSendSound();
     playReceiveSound();
     playDmSound();
     playReactionSound();
     playListenTogetherSound();
+    playNotificationSound();
+    playCallJoinSound();
+    playCallLeaveSound();
+    playCallMuteSound();
+    playCallUnmuteSound();
+    playCallDeafenSound();
+    playCallUndeafenSound();
   });
 });

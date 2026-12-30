@@ -30,16 +30,13 @@ export function FriendsStoriesStrip({
   makers,
   stories,
   viewedStoryIds,
-  canPostStory = true,
+  canPostStory: _canPostStory = false,
   onOpenStoryComposer,
   onOpenStoryViewer,
   onOpenMaker,
   onOpenOnlineList,
 }: FriendsStoriesStripProps) {
   const storiesByHandle = useMemo(() => groupStoriesByAuthor(stories), [stories]);
-  const myKey = currentUser.handle.trim().toLowerCase();
-  const myStories = storiesByHandle.get(myKey) ?? [];
-  const myHasUnviewed = hasUnviewedStories(myStories, viewedStoryIds);
 
   const orderedFriends = useMemo(
     () => buildFriendsStripOrder(makers, currentUser, storiesByHandle, viewedStoryIds),
@@ -139,20 +136,16 @@ export function FriendsStoriesStrip({
           </span>
         </div>
 
-        <button
-          type="button"
-          onClick={onOpenStoryComposer}
-          data-testid="add-story-header-btn"
-          className="inline-flex items-center gap-1.5 text-[11px] font-medium cursor-pointer studio-smooth hover:opacity-80 whitespace-nowrap"
-          style={{ color: 'var(--studio-ink-muted)' }}
-          title="Stories are coming soon"
-        >
-          <span>Stories</span>
-          <span aria-hidden="true">·</span>
-          <span style={{ color: 'var(--studio-accent)' }} className="font-semibold">
-            Coming soon
-          </span>
-        </button>
+        {onOpenOnlineList && (
+          <button
+            type="button"
+            onClick={onOpenOnlineList}
+            className="text-[11px] font-medium cursor-pointer studio-smooth hover:underline whitespace-nowrap"
+            style={{ color: 'var(--studio-ink-muted)' }}
+          >
+            See all
+          </button>
+        )}
       </div>
 
       {/* Horizontal Scroll Row: Your Story + Mutual Friends */}
@@ -162,23 +155,12 @@ export function FriendsStoriesStrip({
           <div className="relative w-[90px] h-[90px] aspect-square shrink-0">
             <button
               type="button"
-              onClick={() =>
-                myStories.length > 0
-                  ? onOpenStoryViewer(currentUser.handle)
-                  : onOpenStoryComposer()
-              }
-              aria-label={
-                myStories.length > 0 ? 'View your story' : 'Add to your story'
-              }
+              onClick={() => onOpenStoryComposer()}
+              aria-label="Stories coming soon"
               data-testid="your-story-tile"
               className="w-[90px] h-[90px] aspect-square rounded-full p-[3px] flex items-center justify-center transition-transform duration-150 hover:scale-[1.03] active:scale-[0.98] cursor-pointer"
               style={{
-                background:
-                  myStories.length > 0
-                    ? myHasUnviewed
-                      ? IG_STORY_GRADIENT
-                      : 'var(--studio-border)'
-                    : 'var(--studio-border)',
+                background: 'var(--studio-border)',
               }}
             >
               <span
@@ -199,8 +181,8 @@ export function FriendsStoriesStrip({
                 e.stopPropagation();
                 onOpenStoryComposer();
               }}
-              aria-label="Add new story"
-              title={canPostStory ? 'Add a new story' : 'Sign in to post a story'}
+              aria-label="Stories coming soon"
+              title="Stories coming soon"
               data-testid="your-story-plus-btn"
               className="absolute bottom-0.5 right-0.5 w-6 h-6 aspect-square rounded-full flex items-center justify-center border-[3px] cursor-pointer shadow-xs transition-transform duration-150 hover:scale-110"
               style={{
@@ -215,11 +197,7 @@ export function FriendsStoriesStrip({
 
           <button
             type="button"
-            onClick={() =>
-              myStories.length > 0
-                ? onOpenStoryViewer(currentUser.handle)
-                : onOpenStoryComposer()
-            }
+            onClick={() => onOpenStoryComposer()}
             className="mt-1.5 w-full text-center cursor-pointer"
           >
             <div className="text-xs font-medium truncate leading-tight">

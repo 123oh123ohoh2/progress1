@@ -7,6 +7,7 @@ import {
   ChevronRight,
   Flame,
   Heart,
+  Megaphone,
   MessageCircle,
   Play,
   UserPlus,
@@ -61,6 +62,8 @@ export function NotificationsView({
         return <Award size={14} className="text-amber-500" />;
       case 'streak':
         return <Flame size={14} className="text-orange-500" />;
+      case 'admin':
+        return <Megaphone size={14} style={{ color: 'var(--studio-accent)' }} />;
     }
   };
 
@@ -159,16 +162,40 @@ export function NotificationsView({
                 }}
               >
                 <div className="flex items-center gap-3.5 min-w-0">
-                  <MakerAvatar maker={actor} size="lg" />
+                  {item.type !== 'badge' && !item.isSystem && (
+                    <MakerAvatar maker={actor} size="lg" />
+                  )}
                   <div className="min-w-0">
-                    <p className="text-sm leading-snug">
-                      <span className="font-semibold">
-                        {actor?.name ?? item.actorId ?? 'Someone'}
-                      </span>{' '}
-                      <span style={{ color: 'var(--studio-ink-muted)' }}>
-                        {item.message}
-                      </span>
-                    </p>
+                    {item.type === 'admin' ? (
+                      <>
+                        <p className="text-sm leading-snug font-semibold">
+                          {item.title || item.message}
+                        </p>
+                        {item.body && (
+                          <p
+                            className="text-xs leading-relaxed mt-0.5 whitespace-pre-wrap"
+                            style={{ color: 'var(--studio-ink-muted)' }}
+                          >
+                            {item.body}
+                          </p>
+                        )}
+                      </>
+                    ) : item.type === 'badge' ? (
+                      <p className="text-sm leading-snug">
+                        <span className="font-semibold">
+                          {item.message}
+                        </span>
+                      </p>
+                    ) : (
+                      <p className="text-sm leading-snug">
+                        <span className="font-semibold">
+                          {actor?.name ?? item.actorId ?? 'Someone'}
+                        </span>{' '}
+                        <span style={{ color: 'var(--studio-ink-muted)' }}>
+                          {item.message}
+                        </span>
+                      </p>
+                    )}
                     <div
                       className="mt-1 flex items-center gap-2 text-xs font-mono-tabular"
                       style={{ color: 'var(--studio-ink-muted)' }}

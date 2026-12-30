@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ExternalLink,
   HeadphoneOff,
   Headphones,
   Maximize2,
@@ -35,6 +34,11 @@ export function StreamVideo({
   className = '',
 }: StreamVideoProps) {
   const ref = useRef<HTMLVideoElement | null>(null);
+  const tracksKey = stream
+    .getTracks()
+    .map((t) => `${t.id}:${t.readyState}:${t.muted}`)
+    .join('|');
+
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
@@ -42,7 +46,7 @@ export function StreamVideo({
       el.srcObject = stream;
     }
     void el.play().catch(() => {});
-  }, [stream]);
+  }, [stream, tracksKey]);
 
   return (
     <video
@@ -50,6 +54,9 @@ export function StreamVideo({
       autoPlay
       playsInline
       muted={muted}
+      onLoadedMetadata={(e) => {
+        void e.currentTarget.play().catch(() => {});
+      }}
       className={`w-full h-full ${contain ? 'object-contain' : 'object-cover'} ${
         mirrored ? '-scale-x-100' : ''
       } ${className}`}
@@ -381,38 +388,6 @@ export function CallStageView({
         </div>
       </header>
 
-      {/* Quiet hairline notice when microphone, camera, or screen share needs attention */}
-      {call.mediaNotice && (
-        <div
-          data-testid="call-media-notice"
-          className="px-4 sm:px-5 py-2 border-b text-xs shrink-0 flex items-center justify-between gap-3"
-          style={{
-            backgroundColor: 'var(--studio-surface-muted)',
-            borderColor: 'var(--studio-border)',
-            color: 'var(--studio-ink-muted)',
-          }}
-        >
-          <span className="leading-snug">{call.mediaNotice}</span>
-          {typeof window !== 'undefined' &&
-            window.self !== window.top &&
-            call.mediaNotice.toLowerCase().includes('new tab') && (
-              <a
-                href={window.location.href}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold shrink-0 whitespace-nowrap hover:opacity-90 studio-smooth"
-                style={{
-                  backgroundColor: 'var(--studio-accent)',
-                  color: 'var(--studio-accent-ink)',
-                }}
-              >
-                <ExternalLink size={11} />
-                <span>Open tab</span>
-              </a>
-            )}
-        </div>
-      )}
-
       {/* Participant stage — Instagram warmth + crisp matte geometry */}
       <div
         className={`p-4 sm:p-6 flex-1 overflow-y-auto studio-scrollbar flex flex-col ${
@@ -497,11 +472,12 @@ export function CallStageView({
             const isSelf = handleKey === selfKey;
             const maker = makersByLowerHandle.get(handleKey);
             const stream = isSelf ? localStream : remoteStreamsByHandle[handleKey];
-            const hasVideo = Boolean(
-              participant.videoEnabled &&
-                stream &&
-                stream.getVideoTracks().some((t) => t.readyState === 'live')
+            const hasLiveVideoTrack = Boolean(
+              stream && stream.getVideoTracks().some((t) => t.readyState === 'live')
             );
+            const hasVideo = isSelf
+              ? Boolean(participant.videoEnabled && hasLiveVideoTrack)
+              : hasLiveVideoTrack;
             const speaking = Boolean(participant.speaking && !participant.muted);
             const tileBg = maker?.avatarColor || '#666159';
 

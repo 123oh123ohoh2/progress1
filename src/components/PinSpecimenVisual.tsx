@@ -23,7 +23,7 @@ export function PinSpecimenVisual({ pin, className = '' }: PinSpecimenVisualProp
       >
         {!imgLoaded && (
           <div
-            className="absolute inset-0"
+            className="absolute inset-0 animate-pulse"
             style={{ backgroundColor: 'var(--studio-surface-muted)' }}
             aria-hidden="true"
           />
@@ -31,6 +31,7 @@ export function PinSpecimenVisual({ pin, className = '' }: PinSpecimenVisualProp
         <img
           src={pin.imageUrl}
           alt=""
+          loading="lazy"
           referrerPolicy="no-referrer"
           decoding="async"
           onLoad={() => setImgLoaded(true)}

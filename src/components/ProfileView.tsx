@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
+  ArrowUpRight,
   Bell,
   Bookmark,
   Camera,
@@ -75,7 +76,7 @@ import {
   SpotifyEmbedCard,
   resolveUserBadges,
 } from './UserBadges';
-import { AdminPanel, hasAdminAccess } from './AdminPanel';
+import { hasAdminAccess } from './AdminPanel';
 
 export type ProfileMainTab = 'profile' | 'stats' | 'settings';
 export type ProfileSettingsTab =
@@ -121,6 +122,7 @@ interface ProfileViewProps {
   onExitDemo?: () => void;
   onResetDemo?: () => void;
   onOpenExplore?: () => void;
+  onOpenAdminPage?: () => void;
 }
 
 const TIMEZONES = [
@@ -210,12 +212,9 @@ export function ProfileView({
   boards,
   preferences,
   isLiveSession = false,
-  isDemoMode = false,
   initialTab,
   initialSettingsTab,
-  dailyPrompt = null,
   onOpenPin,
-  onDeletePin,
   onOpenComposer,
   onOpenPublicProfile,
   onSelectAvatarSticker,
@@ -227,14 +226,7 @@ export function ProfileView({
   onUpdatePreferences,
   onSelectTheme,
   onDeleteAccount,
-  onUpdateMemberRole,
-  onToggleMemberBadge,
-  onUpdateDailyPrompt,
-  canReturnToLive = false,
-  onEnterDemo,
-  onExitDemo,
-  onResetDemo,
-  onOpenExplore,
+  onOpenAdminPage,
 }: ProfileViewProps) {
   const [activeTab, setActiveTab] = useState<ProfileMainTab>(initialTab ?? 'profile');
   const [activeSettingsTab, setActiveSettingsTab] = useState<ProfileSettingsTab>(
@@ -1639,15 +1631,26 @@ export function ProfileView({
                 <button
                   key={sub.id}
                   type="button"
-                  onClick={() => setActiveSettingsTab(sub.id as typeof activeSettingsTab)}
-                  className="w-full flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-xs font-semibold studio-smooth cursor-pointer text-left"
+                  onClick={() => {
+                    if (sub.id === 'admin' && onOpenAdminPage) {
+                      onOpenAdminPage();
+                    } else {
+                      setActiveSettingsTab(sub.id as typeof activeSettingsTab);
+                    }
+                  }}
+                  className="w-full flex items-center justify-between px-3.5 py-2.5 rounded-xl text-xs font-semibold studio-smooth cursor-pointer text-left"
                   style={{
                     backgroundColor: active ? 'var(--studio-surface-muted)' : 'transparent',
                     color: active ? 'var(--studio-ink)' : 'var(--studio-ink-muted)',
                   }}
                 >
-                  <Icon size={15} />
-                  <span>{sub.label}</span>
+                  <div className="flex items-center gap-2.5">
+                    <Icon size={15} />
+                    <span>{sub.label}</span>
+                  </div>
+                  {sub.id === 'admin' && (
+                    <ArrowUpRight size={13} className="opacity-60 shrink-0" />
+                  )}
                 </button>
               );
             })}
@@ -2659,31 +2662,76 @@ export function ProfileView({
 
             {/* SETTINGS: ADMIN PANEL */}
             {activeSettingsTab === 'admin' && (
-              <AdminPanel
-                me={me}
-                makers={Object.values(makersById)}
-                pins={allPins}
-                preferences={preferences}
-                dailyPrompt={dailyPrompt}
-                isLiveSession={isLiveSession}
-                isDemoMode={isDemoMode}
-                onOpenPin={onOpenPin}
-                onDeletePin={(pinId) => onDeletePin?.(pinId)}
-                onOpenPublicProfile={onOpenPublicProfile}
-                onUpdateMemberRole={(makerId, adminRole) =>
-                  onUpdateMemberRole?.(makerId, adminRole)
-                }
-                onToggleMemberBadge={(makerId, badgeId) =>
-                  onToggleMemberBadge?.(makerId, badgeId)
-                }
-                onUpdateDailyPrompt={(prompt) => onUpdateDailyPrompt?.(prompt)}
-                onUpdatePreferences={(patch) => onUpdatePreferences?.(patch)}
-                canReturnToLive={canReturnToLive}
-                onEnterDemo={onEnterDemo}
-                onExitDemo={onExitDemo}
-                onResetDemo={onResetDemo}
-                onOpenExplore={onOpenExplore}
-              />
+              <div
+                className="p-6 rounded-2xl border space-y-5"
+                style={{
+                  backgroundColor: 'var(--studio-surface)',
+                  borderColor: 'var(--studio-border)',
+                }}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <div
+                      className="p-3 rounded-2xl border"
+                      style={{
+                        backgroundColor: 'var(--studio-surface-muted)',
+                        borderColor: 'var(--studio-border)',
+                        color: 'var(--studio-accent)',
+                      }}
+                    >
+                      <ShieldCheck size={24} />
+                    </div>
+                    <div>
+                      <h2 className="font-display text-lg font-bold">Studio Administration</h2>
+                      <p className="text-xs" style={{ color: 'var(--studio-ink-muted)' }}>
+                        Manage daily prompts, review members, assign roles, and moderate pins.
+                      </p>
+                    </div>
+                  </div>
+                  <span
+                    className="px-3 py-1 rounded-full text-xs font-semibold uppercase tracking-wider border"
+                    style={{
+                      backgroundColor: 'var(--studio-surface-muted)',
+                      borderColor: 'var(--studio-border)',
+                      color: 'var(--studio-accent)',
+                    }}
+                  >
+                    {me.adminRole || (isLiveSession ? 'Admin' : 'Owner (Demo)')}
+                  </span>
+                </div>
+
+                <div
+                  className="p-4 rounded-xl border text-xs space-y-2 leading-relaxed"
+                  style={{
+                    backgroundColor: 'var(--studio-surface-muted)',
+                    borderColor: 'var(--studio-border)',
+                  }}
+                >
+                  <div className="font-semibold text-sm">Full-Page Admin Portal</div>
+                  <p style={{ color: 'var(--studio-ink-muted)' }}>
+                    The Admin Panel now operates as a dedicated full-page workspace for maximum screen real estate, comprehensive tables, and focused control. It remains accessible exclusively through this Settings page.
+                  </p>
+                </div>
+
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onOpenAdminPage) {
+                        onOpenAdminPage();
+                      }
+                    }}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-semibold cursor-pointer studio-smooth shadow-sm hover:opacity-90"
+                    style={{
+                      backgroundColor: 'var(--studio-accent)',
+                      color: 'var(--studio-accent-ink, #FFFFFF)',
+                    }}
+                  >
+                    <span>Launch Admin Panel Page</span>
+                    <ArrowUpRight size={15} />
+                  </button>
+                </div>
+              </div>
             )}
           </div>
         </div>

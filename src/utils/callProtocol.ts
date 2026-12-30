@@ -2,6 +2,7 @@ import type {
   CallKind,
   CallLogData,
   CallLogOutcome,
+  CallMediaMeta,
   CallParticipant,
   CallSignalEvent,
   MakerProfile,
@@ -552,4 +553,102 @@ export function getCallLogPreviewText(log: CallLogData, viewerHandle: string): s
   return `Cancelled ${kind}`;
 }
 
+export interface RemoteMediaTrackDescriptor<T = unknown> {
+  trackId: string;
+  kind: 'audio' | 'video';
+  streamId?: string;
+  order: number;
+  ref: T;
+}
 
+export function demuxRemoteMediaTracks<T>(params: {
+  tracks: RemoteMediaTrackDescriptor<T>[];
+  mediaMeta?: CallMediaMeta;
+  participant?: Pick<CallParticipant, 'videoEnabled' | 'screenSharing' | 'screenStreamId'>;
+}): {
+  cameraAudio: T[];
+  cameraVideo: T[];
+  screenAudio: T[];
+  screenVideo: T[];
+} {
+  const { tracks, mediaMeta, participant } = params;
+  const effectiveScreenStreamId = mediaMeta?.screenStreamId || participant?.screenStreamId;
+  const effectiveScreenTrackId = mediaMeta?.screenTrackId;
+  const effectiveCameraStreamId = mediaMeta?.cameraStreamId;
+  const effectiveCameraTrackId = mediaMeta?.cameraTrackId;
+
+  const cameraAudio: T[] = [];
+  const screenAudio: T[] = [];
+  const cameraVideo: T[] = [];
+  const screenVideo: T[] = [];
+
+  const sortedVideos = tracks
+    .filter((t) => t.kind === 'video')
+    .slice()
+    .sort((a, b) => a.order - b.order);
+
+  const screenTrackIds = new Set<string>();
+  const cameraTrackIds = new Set<string>();
+  const unmatchedVideos: RemoteMediaTrackDescriptor<T>[] = [];
+
+  for (const vid of sortedVideos) {
+    const isExplicitScreen =
+      (Boolean(effectiveScreenTrackId) && vid.trackId === effectiveScreenTrackId) ||
+      (Boolean(effectiveScreenStreamId) && vid.streamId === effectiveScreenStreamId);
+    const isExplicitCamera =
+      (Boolean(effectiveCameraTrackId) && vid.trackId === effectiveCameraTrackId) ||
+      (Boolean(effectiveCameraStreamId) && vid.streamId === effectiveCameraStreamId);
+
+    if (isExplicitScreen && !isExplicitCamera) {
+      screenTrackIds.add(vid.trackId);
+      screenVideo.push(vid.ref);
+    } else if (isExplicitCamera && !isExplicitScreen) {
+      cameraTrackIds.add(vid.trackId);
+      cameraVideo.push(vid.ref);
+    } else {
+      unmatchedVideos.push(vid);
+    }
+  }
+
+  for (const vid of unmatchedVideos) {
+    const wantsScreen = Boolean(
+      participant?.screenSharing || effectiveScreenStreamId || effectiveScreenTrackId
+    );
+    const wantsCamera = Boolean(
+      participant?.videoEnabled || effectiveCameraStreamId || effectiveCameraTrackId
+    );
+
+    if (wantsScreen && !wantsCamera) {
+      screenTrackIds.add(vid.trackId);
+      screenVideo.push(vid.ref);
+    } else if (wantsScreen && cameraVideo.length > 0 && screenVideo.length === 0) {
+      screenTrackIds.add(vid.trackId);
+      screenVideo.push(vid.ref);
+    } else if (wantsScreen && wantsCamera && unmatchedVideos.length >= 2 && vid !== unmatchedVideos[0]) {
+      screenTrackIds.add(vid.trackId);
+      screenVideo.push(vid.ref);
+    } else {
+      cameraTrackIds.add(vid.trackId);
+      cameraVideo.push(vid.ref);
+    }
+  }
+
+  for (const t of tracks) {
+    if (t.kind !== 'audio') continue;
+    const isScreenAudio = Boolean(
+      effectiveScreenStreamId && t.streamId && t.streamId === effectiveScreenStreamId
+    );
+    if (isScreenAudio) {
+      screenAudio.push(t.ref);
+    } else {
+      cameraAudio.push(t.ref);
+    }
+  }
+
+  return {
+    cameraAudio,
+    cameraVideo,
+    screenAudio,
+    screenVideo,
+  };
+}

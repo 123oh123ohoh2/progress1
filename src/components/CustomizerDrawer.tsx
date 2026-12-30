@@ -118,38 +118,56 @@ export function CustomizerDrawer({
             </div>
           </section>
 
-          {/* Accent Override */}
-          <section className="space-y-2.5">
-            <h3 className="text-xs font-semibold uppercase tracking-wider opacity-70">
-              Accent Highlight
-            </h3>
-            <div className="grid grid-cols-3 gap-2">
-              {ACCENT_PRESETS.map((preset) => {
-                const active =
-                  preferences.accentColor.toLowerCase() === preset.hex.toLowerCase();
-                return (
-                  <button
-                    key={preset.hex}
-                    type="button"
-                    onClick={() => onUpdate({ accentColor: preset.hex })}
-                    className="px-2.5 py-2 rounded-xl border flex items-center gap-2 text-xs font-medium studio-smooth cursor-pointer"
-                    style={{
-                      borderColor: active ? preset.hex : 'var(--studio-border)',
-                      backgroundColor: active
-                        ? 'var(--studio-surface-muted)'
-                        : 'transparent',
-                    }}
-                  >
-                    <span
-                      className="w-3.5 h-3.5 rounded-full shrink-0"
-                      style={{ backgroundColor: preset.hex }}
-                    />
-                    <span className="truncate">{preset.name}</span>
-                  </button>
-                );
-              })}
+          {/* Styling customizations (only customizable for standard themes; legacy theme has fixed styling) */}
+          {preferences.theme === 'legacy' ? (
+            <div
+              className="p-3.5 rounded-xl border text-xs space-y-1.5"
+              style={{
+                backgroundColor: 'var(--studio-surface-muted)',
+                borderColor: 'var(--studio-border)',
+                color: 'var(--studio-ink)',
+              }}
+            >
+              <div className="font-semibold font-display text-sm">
+                Legacy Mode Fixed Styling
+              </div>
+              <p className="text-[12px] opacity-75 font-body leading-relaxed">
+                Legacy mode uses classic typography (Fraunces &amp; Inter) with an authentic cream and mocha palette. Accent highlights and feed geometry are locked.
+              </p>
             </div>
-          </section>
+          ) : (
+            <>
+              <section className="space-y-2.5">
+                <h3 className="text-xs font-semibold uppercase tracking-wider opacity-70">
+                  Accent Highlight
+                </h3>
+                <div className="grid grid-cols-3 gap-2">
+                  {ACCENT_PRESETS.map((preset) => {
+                    const active =
+                      preferences.accentColor.toLowerCase() === preset.hex.toLowerCase();
+                    return (
+                      <button
+                        key={preset.hex}
+                        type="button"
+                        onClick={() => onUpdate({ accentColor: preset.hex })}
+                        className="px-2.5 py-2 rounded-xl border flex items-center gap-2 text-xs font-medium studio-smooth cursor-pointer"
+                        style={{
+                          borderColor: active ? preset.hex : 'var(--studio-border)',
+                          backgroundColor: active
+                            ? 'var(--studio-surface-muted)'
+                            : 'transparent',
+                        }}
+                      >
+                        <span
+                          className="w-3.5 h-3.5 rounded-full shrink-0"
+                          style={{ backgroundColor: preset.hex }}
+                        />
+                        <span className="truncate">{preset.name}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </section>
 
           {/* Masonry Columns */}
           <section className="space-y-2.5">
@@ -240,6 +258,8 @@ export function CustomizerDrawer({
               })}
             </div>
           </section>
+            </>
+          )}
 
           {/* Layout Toggles */}
           <section className="space-y-3 pt-2 border-t" style={{ borderColor: 'var(--studio-border)' }}>

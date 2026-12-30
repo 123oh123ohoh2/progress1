@@ -810,4 +810,99 @@ export async function fetchSteamNowPlaying(
   return res.ok ? res.data : null;
 }
 
+export interface BackendChatReport {
+  id: string;
+  room?: string;
+  messageAuthor?: string;
+  reporter?: string;
+  reportedAt?: string | number;
+  messageBody?: string;
+  reason?: string;
+  status?: string;
+  messageId?: string;
+}
 
+export async function fetchBackendChatReports(): Promise<BackendChatReport[] | null> {
+  const res = await apiRequest<BackendChatReport[]>('/api/admin/chat-reports');
+  if (!res.ok || !Array.isArray(res.data)) return null;
+  return res.data;
+}
+
+export async function updateBackendChatReport(
+  reportId: string,
+  action: 'resolve' | 'ignore'
+): Promise<boolean> {
+  const res = await apiRequest<{ ok?: boolean }>(
+    `/api/admin/chat-reports/${encodeURIComponent(reportId)}`,
+    {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action }),
+    }
+  );
+  return res.ok;
+}
+
+export async function submitBackendChatReport(payload: {
+  messageId: string;
+  author: string;
+  body: string;
+  room: string;
+  reason: string;
+}): Promise<boolean> {
+  const res = await apiRequest<{ ok?: boolean }>('/api/chat/reports', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return res.ok;
+}
+
+export async function fetchBackendMaintenance(): Promise<boolean | null> {
+  const res = await apiRequest<{ maintenance?: boolean }>('/api/admin/maintenance');
+  if (!res.ok || !res.data || typeof res.data.maintenance !== 'boolean') return null;
+  return res.data.maintenance;
+}
+
+export async function setBackendMaintenance(enabled: boolean): Promise<boolean> {
+  const res = await apiRequest<{ ok?: boolean; maintenance?: boolean }>(
+    '/api/admin/maintenance',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ maintenance: enabled }),
+    }
+  );
+  return res.ok;
+}
+
+export async function toggleBackendUserLock(
+  userId: string,
+  locked: boolean
+): Promise<boolean> {
+  const res = await apiRequest<{ ok?: boolean }>(
+    `/api/users/${encodeURIComponent(userId)}/lock`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ locked }),
+    }
+  );
+  return res.ok;
+}
+
+export async function banBackendUser(userId: string): Promise<boolean> {
+  const res = await apiRequest<{ ok?: boolean }>(
+    `/api/users/${encodeURIComponent(userId)}/ban`,
+    { method: 'POST' }
+  );
+  return res.ok;
+}
+
+export async function unbanBackendUser(userId: string): Promise<boolean> {
+  const res = await apiRequest<{ ok?: boolean }>(
+    `/api/users/${encodeURIComponent(userId)}/unban`,
+    { method: 'POST' }
+  );
+  return res.ok;
+}

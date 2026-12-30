@@ -24,6 +24,7 @@ import {
 import type { ActiveCallState, MakerProfile, StudioView } from '../types/studio';
 import { formatCallDuration } from '../utils/callProtocol';
 import { MakerAvatar } from './MakerAvatar';
+import { NewYearSidebarCard } from './NewYearEventBanner';
 import { ProgressLogo } from './ProgressLogo';
 import { DisplayBadgeIcon } from './UserBadges';
 
@@ -35,6 +36,7 @@ interface LeftSidebarProps {
   me: MakerProfile;
   isLiveSession?: boolean;
   isDemoMode?: boolean;
+  showEventBanner?: boolean;
   mobileOpen: boolean;
   onCloseMobile: () => void;
   onNavigate: (view: StudioView) => void;
@@ -63,6 +65,7 @@ export function LeftSidebar({
   me,
   isLiveSession = false,
   isDemoMode = false,
+  showEventBanner = true,
   mobileOpen,
   onCloseMobile,
   onNavigate,
@@ -142,7 +145,7 @@ export function LeftSidebar({
       </button>
 
       {/* Primary Navigation */}
-      <nav aria-label="Primary Sidebar" className="flex-1 space-y-1">
+      <nav aria-label="Primary Sidebar" className="flex-1 min-h-0 overflow-y-auto no-scrollbar space-y-1">
         {navItems.map((item) => {
           const Icon = item.icon;
           const active = activeView === item.id;
@@ -178,7 +181,7 @@ export function LeftSidebar({
           );
         })}
 
-        <div className="pt-3 mt-3 border-t" style={{ borderColor: 'var(--studio-border)' }}>
+        <div className="pt-3 mt-3 border-t space-y-3" style={{ borderColor: 'var(--studio-border)' }}>
           <button
             type="button"
             onClick={() => {
@@ -191,6 +194,8 @@ export function LeftSidebar({
             <SlidersHorizontal size={16} className="shrink-0" />
             <span>Customize Studio</span>
           </button>
+
+          {showEventBanner && <NewYearSidebarCard />}
         </div>
       </nav>
 

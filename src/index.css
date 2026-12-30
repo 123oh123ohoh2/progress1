@@ -69,6 +69,60 @@
   --studio-sticker-bg: #f4ede4;
 }
 
+[data-studio-theme="legacy"] {
+  /* color */
+  --cream: #FAF5EE;
+  --paper: #FFFFFF;
+  --mocha-dark: #4A3728;
+  --mocha: #8C6E58;
+  --mocha-soft: #A9866D;
+  --mocha-light: #E4D5C4;
+  --mocha-wash: #F1E7DB;
+  --ink: #1C1917;
+  --muted: #9C8B7C;
+  --danger: #C4453B;
+
+  /* type */
+  --font-display: "Fraunces", "Iowan Old Style", serif;
+  --font-body: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, monospace;
+
+  /* studio core tokens */
+  --studio-bg: #FAF5EE;
+  --studio-surface: #FFFFFF;
+  --studio-surface-muted: #F1E7DB;
+  --studio-ink: #1C1917;
+  --studio-ink-muted: #9C8B7C;
+  --studio-border: #E4D5C4;
+  --studio-accent: #8C6E58;
+  --studio-accent-ink: #FFFFFF;
+  --studio-online: #15803d;
+  --studio-sticker-bg: #F1E7DB;
+
+  --studio-font-display: "Fraunces", "Iowan Old Style", serif;
+  --studio-font-body: "Inter", -apple-system, BlinkMacSystemFont, sans-serif;
+  --studio-font-serif: "Fraunces", "Iowan Old Style", serif;
+  --studio-font-mono: "IBM Plex Mono", ui-monospace, monospace;
+}
+
+[data-studio-theme="legacy"],
+[data-studio-theme="legacy"] body {
+  font-family: var(--font-body);
+}
+
+[data-studio-theme="legacy"] .font-display {
+  font-family: var(--font-display);
+}
+
+[data-studio-theme="legacy"] .font-body {
+  font-family: var(--font-body);
+}
+
+[data-studio-theme="legacy"] .font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
 * {
   box-sizing: border-box;
 }
@@ -268,6 +322,277 @@ body {
 
 .no-scrollbar::-webkit-scrollbar {
   display: none;
+}
+
+@keyframes nyAuroraFlow {
+  0% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0% 50%;
+  }
+}
+
+@keyframes nyOrbDriftA {
+  0%, 100% {
+    transform: translate3d(0px, 0px, 0) scale(1);
+  }
+  33% {
+    transform: translate3d(28px, -14px, 0) scale(1.12);
+  }
+  66% {
+    transform: translate3d(-18px, 12px, 0) scale(0.95);
+  }
+}
+
+@keyframes nyOrbDriftB {
+  0%, 100% {
+    transform: translate3d(0px, 0px, 0) scale(1.04);
+  }
+  33% {
+    transform: translate3d(-30px, 16px, 0) scale(0.94);
+  }
+  66% {
+    transform: translate3d(22px, -16px, 0) scale(1.14);
+  }
+}
+
+@keyframes nySilkySheen {
+  0% {
+    transform: translate3d(-135%, 0, 0) skewX(-22deg);
+    opacity: 0;
+  }
+  18% {
+    opacity: 0.75;
+  }
+  45% {
+    transform: translate3d(265%, 0, 0) skewX(-22deg);
+    opacity: 0;
+  }
+  100% {
+    transform: translate3d(265%, 0, 0) skewX(-22deg);
+    opacity: 0;
+  }
+}
+
+@keyframes nyBgCatDrift {
+  0%, 100% {
+    transform: translate3d(0px, 0px, 0) rotate(-3deg) scale(1);
+  }
+  50% {
+    transform: translate3d(4px, -9px, 0) rotate(3deg) scale(1.04);
+  }
+}
+
+@keyframes nyBgCatDriftReverse {
+  0%, 100% {
+    transform: translate3d(0px, 0px, 0) rotate(3deg) scale(1);
+  }
+  50% {
+    transform: translate3d(-5px, -8px, 0) rotate(-3deg) scale(1.03);
+  }
+}
+
+@keyframes nyBgCatPulse {
+  0% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  35% {
+    transform: translate3d(0, -6px, 0) scale(1.09);
+  }
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes nyTwinkleSoft {
+  0%, 100% {
+    transform: scale(0.7) rotate(0deg);
+    opacity: 0.3;
+  }
+  50% {
+    transform: scale(1.22) rotate(22deg);
+    opacity: 0.95;
+  }
+}
+
+@keyframes nyRibbonFloat {
+  0% {
+    transform: translate3d(0px, -22px, 0) rotate(0deg);
+    opacity: 0;
+  }
+  18% {
+    opacity: 0.85;
+  }
+  50% {
+    transform: translate3d(12px, 84px, 0) rotate(140deg);
+    opacity: 0.9;
+  }
+  84% {
+    opacity: 0.7;
+  }
+  100% {
+    transform: translate3d(-10px, 195px, 0) rotate(270deg);
+    opacity: 0;
+  }
+}
+
+@keyframes nyShockwave {
+  0% {
+    transform: scale(0.25);
+    opacity: 0.85;
+  }
+  100% {
+    transform: scale(2.8);
+    opacity: 0;
+  }
+}
+
+@keyframes nyBurstSparkSmooth {
+  0% {
+    transform: translate3d(0, 0, 0) scale(0.35) rotate(0deg);
+    opacity: 1;
+  }
+  70% {
+    opacity: 0.95;
+  }
+  100% {
+    transform: translate3d(var(--tx, 0px), var(--ty, -56px), 0) scale(1.1) rotate(180deg);
+    opacity: 0;
+  }
+}
+
+@keyframes nyYearShimmer {
+  0% {
+    background-position: 0% 50%;
+  }
+  50% {
+    background-position: 100% 50%;
+  }
+  100% {
+    background-position: 0% 50%;
+  }
+}
+
+@keyframes nyPearlFlash {
+  0% {
+    opacity: 0.48;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+.ny-dopamine-banner {
+  background: linear-gradient(
+    122deg,
+    #ff3898 0%,
+    #ff7854 15%,
+    #ffe066 30%,
+    #3cf2b2 46%,
+    #26d6ff 62%,
+    #8b6eff 78%,
+    #ff5ce1 92%,
+    #ff3898 100%
+  );
+  background-size: 320% 320%;
+  animation: nyAuroraFlow 10s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+  box-shadow:
+    0 20px 48px -16px rgba(255, 56, 152, 0.42),
+    0 14px 36px -14px rgba(38, 214, 255, 0.36);
+}
+
+.ny-sidebar-muted {
+  background: linear-gradient(
+    130deg,
+    rgba(232, 92, 162, 0.42) 0%,
+    rgba(235, 164, 112, 0.36) 24%,
+    rgba(110, 212, 184, 0.34) 52%,
+    rgba(124, 156, 240, 0.4) 78%,
+    rgba(218, 112, 214, 0.38) 100%
+  );
+  background-size: 300% 300%;
+  animation: nyAuroraFlow 14s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+  box-shadow: 0 10px 26px -14px rgba(124, 156, 240, 0.32);
+}
+
+.ny-orb-a {
+  animation: nyOrbDriftA 11s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+  will-change: transform;
+}
+
+.ny-orb-b {
+  animation: nyOrbDriftB 13s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+  will-change: transform;
+}
+
+.ny-prism-sheen {
+  animation: nySilkySheen 5.2s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+  will-change: transform, opacity;
+}
+
+.ny-prism-sheen-slow {
+  animation: nySilkySheen 7.6s cubic-bezier(0.22, 1, 0.36, 1) 2.2s infinite;
+  will-change: transform, opacity;
+}
+
+.ny-year-glitter {
+  background: linear-gradient(
+    90deg,
+    #fff7b8 0%,
+    #ffe066 22%,
+    #ffffff 45%,
+    #ffb8ef 68%,
+    #a3f7ff 86%,
+    #fff7b8 100%
+  );
+  background-size: 240% 240%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  animation: nyYearShimmer 4.5s linear infinite;
+  filter: drop-shadow(0 2px 14px rgba(255, 240, 150, 0.58));
+}
+
+.ny-bg-cat {
+  animation: nyBgCatDrift 7.5s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+  will-change: transform;
+}
+
+.ny-bg-cat-alt {
+  animation: nyBgCatDriftReverse 8.6s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+  will-change: transform;
+}
+
+.ny-bg-cat-pulse {
+  animation: nyBgCatPulse 900ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.ny-twinkle {
+  animation: nyTwinkleSoft 3.1s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+  will-change: transform, opacity;
+}
+
+.ny-confetti {
+  animation: nyRibbonFloat 5.4s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+  will-change: transform, opacity;
+}
+
+.ny-shockwave {
+  animation: nyShockwave 950ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: transform, opacity;
+}
+
+.ny-burst-spark {
+  animation: nyBurstSparkSmooth 1050ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  will-change: transform, opacity;
+}
+
+.ny-flash-pop {
+  animation: nyPearlFlash 520ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
 @media (prefers-reduced-motion: reduce) {

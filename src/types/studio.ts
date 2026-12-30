@@ -6,11 +6,12 @@ export type StudioView =
   | 'dms'
   | 'notifications'
   | 'profile'
-  | 'public-profile';
+  | 'public-profile'
+  | 'admin';
 
 export type FeedCategory = 'all' | 'following' | 'development' | 'creative' | 'random';
 
-export type ThemeId = 'linen' | 'carbon' | 'nord' | 'matcha' | 'espresso';
+export type ThemeId = 'linen' | 'carbon' | 'nord' | 'matcha' | 'espresso' | 'legacy';
 
 export type CardRadiusPreset = 'sharp' | 'soft' | 'round';
 export type CardDensityPreset = 'compact' | 'airy';
@@ -22,6 +23,7 @@ export interface StudioPreferences {
   cardRadius: CardRadiusPreset;
   cardDensity: CardDensityPreset;
   showPromptBanner: boolean;
+  showEvent?: boolean;
   showQAPrompt?: boolean;
   showPrompt2?: boolean;
   showCardCaptions: boolean;
@@ -58,6 +60,9 @@ export interface MakerProfile {
   email?: string | null;
   emailNotifications?: boolean;
   adminRole?: string;
+  locked?: boolean;
+  banned?: boolean;
+  moderationReason?: string;
   lastActive?: string;
   spotifyAccount?: { connected?: boolean; displayName?: string };
   robloxAccount?: { connected?: boolean; robloxUsername?: string };
@@ -486,6 +491,13 @@ export interface VoiceChannelDef {
   topic: string;
 }
 
+export interface CallMediaMeta {
+  cameraTrackId?: string;
+  cameraStreamId?: string;
+  screenTrackId?: string;
+  screenStreamId?: string;
+}
+
 export interface CallParticipant {
   id: string;
   name: string;
@@ -576,6 +588,7 @@ export type CallSignalEvent =
       kind: CallKind;
       label: string;
       participant: CallParticipant;
+      mediaMeta?: CallMediaMeta;
       ts: number;
     }
   | {
@@ -592,6 +605,7 @@ export type CallSignalEvent =
       fromHandle: string;
       toHandle: string;
       sdp: { type: 'offer'; sdp: string };
+      mediaMeta?: CallMediaMeta;
       ts: number;
     }
   | {
@@ -601,6 +615,7 @@ export type CallSignalEvent =
       fromHandle: string;
       toHandle: string;
       sdp: { type: 'answer'; sdp: string };
+      mediaMeta?: CallMediaMeta;
       ts: number;
     }
   | {
@@ -657,9 +672,14 @@ export interface NotificationItem {
     | 'watch'
     | 'mention'
     | 'badge'
-    | 'streak';
+    | 'streak'
+    | 'admin';
   actorId: string;
+  title?: string;
   message: string;
+  body?: string;
+  badgeLabel?: string;
+  isSystem?: boolean;
   targetPinId?: string;
   targetRoom?: string;
   targetMessageId?: string;

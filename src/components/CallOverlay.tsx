@@ -31,6 +31,11 @@ function RemoteAudioTrack({
   volume: number;
 }) {
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioTracksKey = stream
+    .getAudioTracks()
+    .map((t) => `${t.id}:${t.readyState}`)
+    .join('|');
+
   useEffect(() => {
     const el = audioRef.current;
     if (!el) return;
@@ -40,7 +45,7 @@ function RemoteAudioTrack({
     el.muted = muted;
     el.volume = Math.max(0, Math.min(1, volume));
     void el.play().catch(() => {});
-  }, [stream, muted, volume]);
+  }, [stream, audioTracksKey, muted, volume]);
 
   return <audio ref={audioRef} autoPlay playsInline className="hidden" />;
 }

@@ -6,6 +6,10 @@ import type {
   ProgressPin,
   SavedBoard,
 } from '../types/studio';
+import {
+  formatCommentingLabel,
+  type CommentingPresenceUser,
+} from '../utils/commentPresence';
 import { getCardRadiusClass, isPinSavedAnywhere } from '../utils/studioLogic';
 import { MakerAvatar } from './MakerAvatar';
 import { PinSpecimenVisual } from './PinSpecimenVisual';
@@ -18,6 +22,7 @@ interface PinCardProps {
   radiusPreset: CardRadiusPreset;
   densityPreset: CardDensityPreset;
   showCaptions: boolean;
+  activeCommenters?: CommentingPresenceUser[];
   onOpenPin: (pinId: string) => void;
   onToggleLike: (pinId: string) => void;
   onQuickSave: (pinId: string) => void;
@@ -32,6 +37,47 @@ const ASPECT_CLASS_MAP: Record<ProgressPin['aspectRatio'], string> = {
   '16/10': 'aspect-[16/10]',
 };
 
+function CommentingMiniAvatar({ commenter }: { commenter: CommentingPresenceUser }) {
+  const imageUrl =
+    commenter.avatarImageUrl ||
+    (!commenter.avatarSticker ? '/assets/aistudio/default_572b07e7.jpg' : undefined);
+
+  if (imageUrl) {
+    return (
+      <span className="w-5 h-5 rounded-full ring-2 ring-white overflow-hidden shrink-0 bg-[#eceae4] block">
+        <img
+          src={imageUrl}
+          alt={commenter.name}
+          referrerPolicy="no-referrer"
+          className="w-full h-full object-cover block"
+        />
+      </span>
+    );
+  }
+
+  if (commenter.avatarSticker) {
+    return (
+      <span className="w-5 h-5 rounded-full ring-2 ring-white overflow-hidden shrink-0 bg-[#f6f4ef] flex items-center justify-center p-0.5">
+        <img
+          src={commenter.avatarSticker}
+          alt={commenter.name}
+          referrerPolicy="no-referrer"
+          className="w-full h-full object-contain block"
+        />
+      </span>
+    );
+  }
+
+  return (
+    <span
+      className="w-5 h-5 rounded-full ring-2 ring-white shrink-0 flex items-center justify-center text-[8px] font-bold text-white leading-none"
+      style={{ backgroundColor: commenter.avatarColor || '#5B6270' }}
+    >
+      {commenter.avatarInitials || commenter.handle.slice(0, 2).toUpperCase()}
+    </span>
+  );
+}
+
 export function PinCard({
   pin,
   author,
@@ -39,6 +85,7 @@ export function PinCard({
   radiusPreset,
   densityPreset,
   showCaptions,
+  activeCommenters = [],
   onOpenPin,
   onToggleLike,
   onQuickSave,
@@ -47,6 +94,9 @@ export function PinCard({
   const radiusClass = getCardRadiusClass(radiusPreset);
   const isSaved = isPinSavedAnywhere(boards, pin.id);
   const paddingClass = densityPreset === 'compact' ? 'p-3' : 'p-4';
+  const hasCommenters = activeCommenters.length > 0;
+  const visibleCommenters = activeCommenters.slice(0, 3);
+  const commentingLabel = formatCommentingLabel(activeCommenters);
 
   const topRadiusClass =
     radiusPreset === 'sharp'
@@ -77,13 +127,13 @@ export function PinCard({
           />
         </button>
 
-        {/* Subtle gradient scrim on hover for action legibility */}
+        {/* Subtle gradient scrim for action legibility (always subtle on touch, hover on desktop) */}
         <div
-          className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/55 via-transparent to-black/35 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 studio-smooth"
+          className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-black/30 opacity-80 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 studio-smooth"
           aria-hidden="true"
         />
 
-        {/* Top-right Pinterest Quick Save */}
+        {/* Top-right Pinterest Quick Save (icon only) */}
         <button
           type="button"
           onClick={(e) => {
@@ -91,17 +141,24 @@ export function PinCard({
             onQuickSave(pin.id);
           }}
           aria-label={isSaved ? `Saved ${pin.title}` : `Save ${pin.title}`}
-          className="absolute top-3 right-3 px-3.5 py-1.5 rounded-lg text-xs font-semibold tracking-tight opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 studio-smooth cursor-pointer shadow-sm whitespace-nowrap"
+          title={isSaved ? 'Saved' : 'Save'}
+          className="absolute top-3 right-3 w-8 h-8 rounded-lg flex items-center justify-center opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100 studio-smooth cursor-pointer shadow-sm"
           style={{
             backgroundColor: isSaved ? 'var(--studio-ink)' : 'var(--studio-accent)',
             color: isSaved ? 'var(--studio-surface)' : 'var(--studio-accent-ink)',
           }}
         >
-          {isSaved ? 'Saved' : 'Save'}
+          <Bookmark size={15} className={isSaved ? 'fill-current' : ''} />
         </button>
 
-        {/* Bottom-left Quick Stats on Hover */}
-        <div className="absolute bottom-3 left-3 flex items-center gap-2 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 studio-smooth">
+        {/* Bottom-left Quick Stats */}
+        <div
+          className={`absolute bottom-3 left-3 flex items-center gap-2 studio-smooth ${
+            hasCommenters
+              ? 'opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100'
+              : 'opacity-100 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100'
+          }`}
+        >
           <button
             type="button"
             onClick={(e) => {
@@ -128,6 +185,26 @@ export function PinCard({
             <span className="font-mono-tabular">{pin.comments.length}</span>
           </button>
         </div>
+
+        {/* Live Commenting Pill (clean white pill, no outline, bottom-right over visual) */}
+        {hasCommenters && (
+          <div
+            data-testid={`pin-commenting-pill-${pin.id}`}
+            className="pointer-events-none select-none absolute bottom-2.5 right-2.5 z-10 inline-flex items-center gap-1.5 rounded-full bg-white text-[#181715] px-2 py-1 shadow-[0_2px_10px_rgba(0,0,0,0.16)] max-w-[calc(100%-20px)]"
+          >
+            <div className="flex items-center -space-x-1.5 shrink-0">
+              {visibleCommenters.map((commenter) => (
+                <CommentingMiniAvatar
+                  key={commenter.handle.toLowerCase()}
+                  commenter={commenter}
+                />
+              ))}
+            </div>
+            <span className="text-[11px] font-medium leading-none tracking-tight truncate pr-0.5">
+              {commentingLabel}
+            </span>
+          </div>
+        )}
       </div>
 
       {/* Card Body */}

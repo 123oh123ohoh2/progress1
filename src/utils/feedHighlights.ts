@@ -41,20 +41,31 @@ function firstName(maker: MakerProfile): string {
 
 export function buildFeedHighlights(
   makersById: Record<string, MakerProfile>,
-  badgeLabelLookup?: (badgeId: string) => string | undefined
+  badgeLabelLookup?: (badgeId: string) => string | undefined,
+  allowDemoFallback = true
 ): FeedHighlightItem[] {
   const makers = Object.values(makersById);
   const highlights: FeedHighlightItem[] = [];
 
-  // 1. Live Stream card (from active watchActivity if any, else LIVE_EVENT)
-  const streamingMaker = makers.find((m) => m.watchActivity?.partyTitle) ??
-    makers.find((m) => m.handle === 'kaelen') ??
-    makers[0];
+  // 1. Live Stream card (strictly from real active watchActivity unless demo mode)
+  const streamingMaker =
+    makers.find((m) => m.watchActivity?.partyTitle) ??
+    (allowDemoFallback
+      ? makers.find((m) => m.handle === 'kaelen') ?? makers[0]
+      : undefined);
 
-  if (streamingMaker) {
+  if (streamingMaker && (streamingMaker.watchActivity || allowDemoFallback)) {
     const activeWatch = streamingMaker.watchActivity;
     const title = activeWatch?.partyTitle || LIVE_EVENT.title;
-    const viewerCount = LIVE_EVENT.attendees;
+    const watchingCount = makers.filter(
+      (m) =>
+        m.watchActivity?.partyCode &&
+        activeWatch?.partyCode &&
+        m.watchActivity.partyCode === activeWatch.partyCode
+    ).length;
+    const viewerCount = activeWatch
+      ? Math.max(1, watchingCount)
+      : LIVE_EVENT.attendees;
     highlights.push({
       id: `hl-stream-${activeWatch?.partyCode ?? 'live'}`,
       kind: 'stream',

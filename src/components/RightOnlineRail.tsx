@@ -43,6 +43,7 @@ interface RightOnlineRailProps {
   onStartDM: (makerId: string) => void;
   onOpenProfile?: (handle: string) => void;
   onJoinWatchParty?: (partyCode: string) => void;
+  disabled?: boolean;
 }
 
 export function RightOnlineRail({
@@ -59,6 +60,7 @@ export function RightOnlineRail({
   onStartDM,
   onOpenProfile,
   onJoinWatchParty,
+  disabled = false,
 }: RightOnlineRailProps) {
   const currentUser = currentUserProp ?? makers.find((m) => m.id === currentUserId) ?? null;
   const { online: rawOnline, offline: rawOffline } = splitOnlineAndOfflineMakers(makers);
@@ -68,13 +70,18 @@ export function RightOnlineRail({
   const selectedRel = selectedMaker ? getRelationshipStatus(currentUser, selectedMaker) : 'none';
 
   const renderRailBody = (onClose?: () => void) => (
-    <div className="flex flex-col h-full p-3.5 select-none">
+    <div
+      className={`flex flex-col h-full p-3.5 select-none ${
+        disabled ? 'opacity-55 pointer-events-none cursor-not-allowed' : ''
+      }`}
+    >
       <div className="flex items-center justify-between px-1 pb-3">
         <span
           className="text-xs font-semibold uppercase tracking-wider"
           style={{ color: 'var(--studio-ink-muted)' }}
         >
-          Online · <span className="font-mono-tabular">{online.length}</span>
+          Online ·{' '}
+          <span className="font-mono-tabular">{disabled ? '-' : online.length}</span>
         </span>
         {onClose && (
           <button
@@ -89,6 +96,15 @@ export function RightOnlineRail({
         )}
       </div>
 
+      {disabled ? (
+        <div
+          className="flex-1 flex flex-col items-center justify-center text-sm font-mono-tabular select-none"
+          style={{ color: 'var(--studio-ink-muted)' }}
+        >
+          -
+        </div>
+      ) : (
+      <>
       <div className="flex-1 overflow-y-auto studio-scrollbar space-y-1">
         {online.map((maker) => {
           const isSelected = selectedMaker?.id === maker.id;
@@ -509,6 +525,7 @@ export function RightOnlineRail({
           </div>
         </div>
       )}
+      </>)}
     </div>
   );
 
