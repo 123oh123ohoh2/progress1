@@ -138,6 +138,7 @@ export function useVoiceCall({
   const remoteStreamsRef = useRef<Record<string, MediaStream>>({});
   const remoteScreenStreamsRef = useRef<Record<string, MediaStream>>({});
   const screenSendersRef = useRef<WeakSet<RTCRtpSender>>(new WeakSet());
+  const cameraSendersRef = useRef<WeakSet<RTCRtpSender>>(new WeakSet());
   const mutedBeforeDeafenRef = useRef<boolean>(false);
   const joinMediaSeqRef = useRef<number>(0);
   const callWsRoomRef = useRef<string | null>(null);
@@ -379,13 +380,18 @@ export function useVoiceCall({
         participant,
       });
 
-      const nextCamTracks = [...cameraAudio, ...cameraVideo];
-      const nextCamSig = nextCamTracks.map((t) => `${t.id}:${t.readyState}`).join('|');
+      const visibleCameraVideo = cameraVideo.filter(
+        (t) => t.readyState === 'live' && !(participant?.videoEnabled === false && t.muted)
+      );
+      const nextCamTracks = [...cameraAudio, ...visibleCameraVideo];
+      const nextCamSig = nextCamTracks
+        .map((t) => `${t.id}:${t.readyState}:${t.kind === 'video' ? (t.muted ? 'm' : 'u') : ''}`)
+        .join('|');
       const currCamStream = remoteStreamsRef.current[key];
       const currCamSig = currCamStream
         ? currCamStream
             .getTracks()
-            .map((t) => `${t.id}:${t.readyState}`)
+            .map((t) => `${t.id}:${t.readyState}:${t.kind === 'video' ? (t.muted ? 'm' : 'u') : ''}`)
             .join('|')
         : '';
 
@@ -393,6 +399,9 @@ export function useVoiceCall({
         if (currCamStream) {
           stopAnalyzer(key);
           delete remoteAudioTrackSigRef.current[key];
+          const nextMap = { ...remoteStreamsRef.current };
+          delete nextMap[key];
+          remoteStreamsRef.current = nextMap;
           setRemoteStreamsByHandle((prev) => {
             if (!(key in prev)) return prev;
             const next = { ...prev };
@@ -402,6 +411,7 @@ export function useVoiceCall({
         }
       } else if (currCamSig !== nextCamSig) {
         const nextStream = new MediaStream(nextCamTracks);
+        remoteStreamsRef.current = { ...remoteStreamsRef.current, [key]: nextStream };
         setRemoteStreamsByHandle((prev) => ({
           ...prev,
           [key]: nextStream,
@@ -419,20 +429,27 @@ export function useVoiceCall({
         startAnalyzerForStream(key, new MediaStream(cameraAudio));
       }
 
-      const liveScreenVideos = screenVideo.filter((t) => t.readyState === 'live');
+      const liveScreenVideos = screenVideo.filter(
+        (t) => t.readyState === 'live' && !(participant?.screenSharing === false && t.muted)
+      );
       const nextScreenTracks =
         liveScreenVideos.length > 0 ? [...screenAudio, ...liveScreenVideos] : [];
-      const nextScreenSig = nextScreenTracks.map((t) => `${t.id}:${t.readyState}`).join('|');
+      const nextScreenSig = nextScreenTracks
+        .map((t) => `${t.id}:${t.readyState}:${t.kind === 'video' ? (t.muted ? 'm' : 'u') : ''}`)
+        .join('|');
       const currScreenStream = remoteScreenStreamsRef.current[key];
       const currScreenSig = currScreenStream
         ? currScreenStream
             .getTracks()
-            .map((t) => `${t.id}:${t.readyState}`)
+            .map((t) => `${t.id}:${t.readyState}:${t.kind === 'video' ? (t.muted ? 'm' : 'u') : ''}`)
             .join('|')
         : '';
 
       if (nextScreenTracks.length === 0) {
         if (currScreenStream) {
+          const nextMap = { ...remoteScreenStreamsRef.current };
+          delete nextMap[key];
+          remoteScreenStreamsRef.current = nextMap;
           setRemoteScreenStreamsByHandle((prev) => {
             if (!(key in prev)) return prev;
             const next = { ...prev };
@@ -442,6 +459,7 @@ export function useVoiceCall({
         }
       } else if (currScreenSig !== nextScreenSig) {
         const nextScr = new MediaStream(nextScreenTracks);
+        remoteScreenStreamsRef.current = { ...remoteScreenStreamsRef.current, [key]: nextScr };
         setRemoteScreenStreamsByHandle((prev) => ({
           ...prev,
           [key]: nextScr,
@@ -488,8 +506,8 @@ export function useVoiceCall({
             { roomId: active.roomId }
           );
         }
-      } catch {
-        // Ignore transient SDP errors; pendingNegotiation will retry if needed
+      } catch (err) {
+        console.warn('[call] negotiatePeer offer failed:', err);
       } finally {
         entry.makingOffer = false;
         if (
@@ -602,7 +620,10 @@ export function useVoiceCall({
       for (const track of local.getTracks()) {
         if (track.readyState === 'live' && !existingTrackIds.has(track.id)) {
           try {
-            pc.addTrack(track, local);
+            const sender = pc.addTrack(track, local);
+            if (track.kind === 'video') {
+              cameraSendersRef.current.add(sender);
+            }
             existingTrackIds.add(track.id);
           } catch {
             // ignore duplicate track errors
@@ -1123,6 +1144,9 @@ export function useVoiceCall({
           peer.ignoreOffer = !polite && offerCollision;
           if (peer.ignoreOffer) return;
 
+          if (pc.signalingState === 'have-local-offer') {
+            await pc.setLocalDescription({ type: 'rollback' }).catch(() => {});
+          }
           await pc.setRemoteDescription(new RTCSessionDescription(event.sdp));
           for (const queued of peer.pendingIce.splice(0)) {
             await pc.addIceCandidate(new RTCIceCandidate(queued)).catch(() => {});
@@ -1147,8 +1171,8 @@ export function useVoiceCall({
           if (peer.pendingNegotiation && pc.signalingState === 'stable') {
             scheduleNegotiation(fromKey);
           }
-        } catch {
-          // Ignore transient SDP errors
+        } catch (err) {
+          console.warn('[call] handle offer failed:', err);
         }
         return;
       }
@@ -1173,8 +1197,9 @@ export function useVoiceCall({
               scheduleNegotiation(fromKey);
             }
           }
-        } catch {
+        } catch (err) {
           peer.isSettingRemoteAnswerPending = false;
+          console.warn('[call] handle answer failed:', err);
         }
         return;
       }
@@ -1380,8 +1405,28 @@ export function useVoiceCall({
                   continue;
                 }
               }
+              if (track.kind === 'video') {
+                const reusableTx = entry.pc
+                  .getTransceivers()
+                  .find(
+                    (tx) =>
+                      !screenSendersRef.current.has(tx.sender) &&
+                      tx.currentDirection !== 'stopped' &&
+                      tx.direction !== 'stopped' &&
+                      cameraSendersRef.current.has(tx.sender)
+                  );
+                if (reusableTx) {
+                  reusableTx.direction = 'sendrecv';
+                  await reusableTx.sender.replaceTrack(track);
+                  changed = true;
+                  continue;
+                }
+              }
               if (!entry.pc.getSenders().some((s) => s.track?.id === track.id)) {
-                entry.pc.addTrack(track, merged);
+                const sender = entry.pc.addTrack(track, merged);
+                if (track.kind === 'video') {
+                  cameraSendersRef.current.add(sender);
+                }
                 changed = true;
               }
             } catch {
@@ -1845,10 +1890,21 @@ export function useVoiceCall({
           if (track.kind === 'video') {
             track.stop();
             for (const [peerKey, entry] of Object.entries(peersRef.current)) {
-              const sender = entry.pc.getSenders().find((s) => s.track?.id === track.id);
-              if (sender) {
+              const tx = entry.pc
+                .getTransceivers()
+                .find(
+                  (t) =>
+                    !screenSendersRef.current.has(t.sender) &&
+                    (t.sender.track?.id === track.id || cameraSendersRef.current.has(t.sender))
+                );
+              if (tx) {
                 try {
-                  entry.pc.removeTrack(sender);
+                  await tx.sender.replaceTrack(null);
+                  if (tx.direction === 'sendrecv') {
+                    tx.direction = 'recvonly';
+                  } else if (tx.direction === 'sendonly') {
+                    tx.direction = 'inactive';
+                  }
                   scheduleNegotiation(peerKey);
                 } catch {
                   // ignore
@@ -1910,6 +1966,7 @@ export function useVoiceCall({
         return;
       }
 
+      videoTrack.enabled = true;
       const prevTracks = localStreamRef.current?.getTracks() ?? [];
       const keptAudioTracks: MediaStreamTrack[] = [];
       for (const t of prevTracks) {
@@ -1925,16 +1982,25 @@ export function useVoiceCall({
 
       for (const [peerKey, entry] of Object.entries(peersRef.current)) {
         try {
-          // Remove any lingering non-screen video sender before adding clean camera track with existing stream msid
-          for (const sender of entry.pc.getSenders()) {
-            if (sender.track?.kind === 'video' && !screenSendersRef.current.has(sender)) {
-              entry.pc.removeTrack(sender);
-            }
+          const reusableTx = entry.pc
+            .getTransceivers()
+            .find(
+              (tx) =>
+                !screenSendersRef.current.has(tx.sender) &&
+                tx.currentDirection !== 'stopped' &&
+                tx.direction !== 'stopped' &&
+                cameraSendersRef.current.has(tx.sender)
+            );
+          if (reusableTx) {
+            reusableTx.direction = 'sendrecv';
+            await reusableTx.sender.replaceTrack(videoTrack);
+          } else {
+            const sender = entry.pc.addTrack(videoTrack, nextLocal);
+            cameraSendersRef.current.add(sender);
           }
-          entry.pc.addTrack(videoTrack, nextLocal);
           scheduleNegotiation(peerKey);
-        } catch {
-          // ignore
+        } catch (err) {
+          console.warn('[call] attach camera track failed:', err);
         }
       }
       const latestActive = activeCallRef.current ?? active;

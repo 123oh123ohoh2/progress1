@@ -45,7 +45,19 @@ export function StreamVideo({
     if (el.srcObject !== stream) {
       el.srcObject = stream;
     }
-    void el.play().catch(() => {});
+    const tryPlay = () => {
+      void el.play().catch(() => {});
+    };
+    tryPlay();
+    const tracks = stream.getTracks();
+    for (const track of tracks) {
+      track.addEventListener('unmute', tryPlay);
+    }
+    return () => {
+      for (const track of tracks) {
+        track.removeEventListener('unmute', tryPlay);
+      }
+    };
   }, [stream, tracksKey]);
 
   return (
@@ -411,7 +423,7 @@ export function CallStageView({
             >
               <StreamVideo
                 stream={primaryShare.stream}
-                muted={primaryShare.isSelf}
+                muted
                 contain
               />
             </div>
@@ -472,12 +484,16 @@ export function CallStageView({
             const isSelf = handleKey === selfKey;
             const maker = makersByLowerHandle.get(handleKey);
             const stream = isSelf ? localStream : remoteStreamsByHandle[handleKey];
-            const hasLiveVideoTrack = Boolean(
-              stream && stream.getVideoTracks().some((t) => t.readyState === 'live')
+            const videoTracks = stream ? stream.getVideoTracks() : [];
+            const hasLiveVideoTrack = videoTracks.some((t) => t.readyState === 'live');
+            const hasUnmutedVideoTrack = videoTracks.some(
+              (t) => t.readyState === 'live' && !t.muted
             );
             const hasVideo = isSelf
               ? Boolean(participant.videoEnabled && hasLiveVideoTrack)
-              : hasLiveVideoTrack;
+              : Boolean(
+                  hasLiveVideoTrack && (participant.videoEnabled !== false || hasUnmutedVideoTrack)
+                );
             const speaking = Boolean(participant.speaking && !participant.muted);
             const tileBg = maker?.avatarColor || '#666159';
 
@@ -501,7 +517,7 @@ export function CallStageView({
               >
                 {hasVideo && stream ? (
                   <>
-                    <StreamVideo stream={stream} muted={isSelf} mirrored={isSelf} />
+                    <StreamVideo stream={stream} muted mirrored={isSelf} />
                     <div
                       className="absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/75 via-black/30 to-transparent pointer-events-none"
                       aria-hidden="true"
