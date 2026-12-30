@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import {
   GripHorizontal,
   HeadphoneOff,
@@ -36,16 +36,24 @@ function RemoteAudioTrack({
     .map((t) => `${t.id}:${t.readyState}`)
     .join('|');
 
+  const audioOnlyStream = useMemo(() => {
+    const tracks = stream.getAudioTracks().filter((t) => t.readyState !== 'ended');
+    if (tracks.length === 0) return null;
+    return new MediaStream(tracks);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stream, audioTracksKey]);
+
   useEffect(() => {
     const el = audioRef.current;
-    if (!el) return;
-    if (el.srcObject !== stream) {
-      el.srcObject = stream;
+    if (!el || !audioOnlyStream) return;
+    if (el.srcObject !== audioOnlyStream) {
+      el.srcObject = audioOnlyStream;
     }
+    el.defaultMuted = muted;
     el.muted = muted;
     el.volume = Math.max(0, Math.min(1, volume));
     void el.play().catch(() => {});
-  }, [stream, audioTracksKey, muted, volume]);
+  }, [audioOnlyStream, muted, volume]);
 
   return <audio ref={audioRef} autoPlay playsInline className="hidden" />;
 }

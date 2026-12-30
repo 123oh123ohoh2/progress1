@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   HeadphoneOff,
   Headphones,
+  Loader2,
   Maximize2,
   Mic,
   MicOff,
@@ -24,6 +25,7 @@ interface StreamVideoProps {
   mirrored?: boolean;
   contain?: boolean;
   className?: string;
+  loadingLabel?: string;
 }
 
 export function StreamVideo({
@@ -32,47 +34,148 @@ export function StreamVideo({
   mirrored = false,
   contain = false,
   className = '',
+  loadingLabel = 'Connecting video…',
 }: StreamVideoProps) {
   const ref = useRef<HTMLVideoElement | null>(null);
-  const tracksKey = stream
-    .getTracks()
-    .map((t) => `${t.id}:${t.readyState}:${t.muted}`)
+  const [hasFrame, setHasFrame] = useState(false);
+  const [waitSec, setWaitSec] = useState(0);
+
+  const videoTrackIdsKey = stream
+    .getVideoTracks()
+    .map((t) => `${t.id}:${t.readyState}`)
     .join('|');
+
+  const videoOnlyStream = useMemo(() => {
+    const tracks = stream.getVideoTracks().filter((t) => t.readyState !== 'ended');
+    if (tracks.length === 0) return null;
+    for (const t of tracks) {
+      if (!t.enabled) {
+        try {
+          t.enabled = true;
+        } catch {
+          // ignore
+        }
+      }
+    }
+    return new MediaStream(tracks);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stream, videoTrackIdsKey]);
 
   useEffect(() => {
     const el = ref.current;
-    if (!el) return;
-    if (el.srcObject !== stream) {
-      el.srcObject = stream;
+    if (!el || !videoOnlyStream) {
+      setHasFrame(false);
+      setWaitSec(0);
+      return;
     }
-    const tryPlay = () => {
-      void el.play().catch(() => {});
-    };
-    tryPlay();
-    const tracks = stream.getTracks();
-    for (const track of tracks) {
-      track.addEventListener('unmute', tryPlay);
+
+    el.defaultMuted = muted;
+    el.muted = muted;
+    if (el.srcObject !== videoOnlyStream) {
+      el.srcObject = videoOnlyStream;
+      setHasFrame(false);
+      setWaitSec(0);
     }
-    return () => {
-      for (const track of tracks) {
-        track.removeEventListener('unmute', tryPlay);
+
+    const startedAt = Date.now();
+
+    const syncFrameState = () => {
+      if (el.videoWidth > 0 && el.videoHeight > 0 && el.readyState >= 2) {
+        setHasFrame(true);
       }
     };
-  }, [stream, tracksKey]);
+
+    const tryPlay = () => {
+      el.muted = muted;
+      void el.play().catch(() => {});
+      syncFrameState();
+    };
+
+    tryPlay();
+
+    const handleLoaded = () => {
+      tryPlay();
+    };
+    const handleStalled = () => {
+      if (el.videoWidth === 0 || el.readyState < 2) {
+        setHasFrame(false);
+      }
+    };
+    el.addEventListener('loadedmetadata', handleLoaded);
+    el.addEventListener('loadeddata', handleLoaded);
+    el.addEventListener('canplay', handleLoaded);
+    el.addEventListener('playing', syncFrameState);
+    el.addEventListener('resize', syncFrameState);
+    el.addEventListener('waiting', handleStalled);
+    el.addEventListener('stalled', handleStalled);
+
+    const tracks = videoOnlyStream.getVideoTracks();
+    const handleUnmute = () => {
+      tryPlay();
+    };
+    for (const track of tracks) {
+      track.addEventListener('unmute', handleUnmute);
+    }
+
+    const frameCheckTimer = window.setInterval(() => {
+      if (el.videoWidth > 0 && el.videoHeight > 0) {
+        setHasFrame(true);
+      } else {
+        setWaitSec(Math.floor((Date.now() - startedAt) / 1000));
+        if (el.paused) {
+          void el.play().catch(() => {});
+        }
+      }
+    }, 350);
+
+    return () => {
+      window.clearInterval(frameCheckTimer);
+      el.removeEventListener('loadedmetadata', handleLoaded);
+      el.removeEventListener('loadeddata', handleLoaded);
+      el.removeEventListener('canplay', handleLoaded);
+      el.removeEventListener('playing', syncFrameState);
+      el.removeEventListener('resize', syncFrameState);
+      el.removeEventListener('waiting', handleStalled);
+      el.removeEventListener('stalled', handleStalled);
+      for (const track of tracks) {
+        track.removeEventListener('unmute', handleUnmute);
+      }
+    };
+  }, [videoOnlyStream, muted]);
+
+  const statusText =
+    waitSec >= 10
+      ? 'Still connecting via relay…'
+      : waitSec >= 4
+      ? 'Relaying stream…'
+      : loadingLabel;
 
   return (
-    <video
-      ref={ref}
-      autoPlay
-      playsInline
-      muted={muted}
-      onLoadedMetadata={(e) => {
-        void e.currentTarget.play().catch(() => {});
-      }}
-      className={`w-full h-full ${contain ? 'object-contain' : 'object-cover'} ${
-        mirrored ? '-scale-x-100' : ''
-      } ${className}`}
-    />
+    <div className="relative w-full h-full overflow-hidden">
+      <video
+        ref={ref}
+        autoPlay
+        playsInline
+        muted={muted}
+        className={`w-full h-full ${contain ? 'object-contain' : 'object-cover'} ${
+          mirrored ? '-scale-x-100' : ''
+        } ${hasFrame ? 'opacity-100' : 'opacity-0'} transition-opacity duration-200 ${className}`}
+      />
+      {!hasFrame && (
+        <div
+          data-testid="stream-loading-indicator"
+          className="absolute inset-0 flex flex-col items-center justify-center gap-2 pointer-events-none px-4 text-center"
+          style={{
+            background:
+              'radial-gradient(circle at 50% 45%, rgba(255,255,255,0.06), rgba(13,13,13,0.96) 72%)',
+            color: 'rgba(255,255,255,0.82)',
+          }}
+        >
+          <Loader2 size={20} className="animate-spin opacity-85" />
+          <span className="text-[11px] font-mono-tabular">{statusText}</span>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -236,6 +339,15 @@ export function CallStageView({
     currentUser.handle,
     currentUser.name,
   ]);
+
+  const pendingRemoteShare = useMemo(() => {
+    if (activeScreenShares.length > 0) return null;
+    return (
+      displayParticipants.find(
+        (p) => normalizeCallHandle(p.handle) !== selfKey && Boolean(p.screenSharing)
+      ) ?? null
+    );
+  }, [activeScreenShares.length, displayParticipants, selfKey]);
 
   const primaryShare =
     activeScreenShares.find((s) => s.key === focusedShareKey) ??
@@ -425,6 +537,11 @@ export function CallStageView({
                 stream={primaryShare.stream}
                 muted
                 contain
+                loadingLabel={
+                  primaryShare.isSelf
+                    ? 'Starting screen share…'
+                    : `Loading @${primaryShare.handle}’s screen…`
+                }
               />
             </div>
 
@@ -478,6 +595,33 @@ export function CallStageView({
           </div>
         )}
 
+        {!primaryShare && pendingRemoteShare && (
+          <div
+            data-testid="call-screen-loading"
+            className="w-full max-w-5xl mx-auto rounded-2xl overflow-hidden border bg-[#0d0d0d] relative shrink-0"
+            style={{ borderColor: 'var(--studio-border)' }}
+          >
+            <div
+              className={`flex flex-col items-center justify-center gap-2.5 text-white/80 ${
+                variant === 'dm-inline'
+                  ? 'w-full aspect-video max-h-[235px]'
+                  : variant === 'fullscreen'
+                  ? 'w-full aspect-video max-h-[54vh]'
+                  : 'w-full aspect-video max-h-[380px]'
+              }`}
+              style={{
+                background:
+                  'radial-gradient(circle at 50% 45%, rgba(255,255,255,0.06), rgba(13,13,13,0.96) 72%)',
+              }}
+            >
+              <Loader2 size={22} className="animate-spin opacity-85" />
+              <span className="text-xs font-mono-tabular">
+                Loading @{pendingRemoteShare.handle}’s screen…
+              </span>
+            </div>
+          </div>
+        )}
+
         <div className={`grid gap-3 sm:gap-4 ${gridColsClass}`}>
           {displayParticipants.map((participant) => {
             const handleKey = normalizeCallHandle(participant.handle);
@@ -517,7 +661,12 @@ export function CallStageView({
               >
                 {hasVideo && stream ? (
                   <>
-                    <StreamVideo stream={stream} muted mirrored={isSelf} />
+                    <StreamVideo
+                      stream={stream}
+                      muted
+                      mirrored={isSelf}
+                      loadingLabel={isSelf ? 'Starting camera…' : 'Connecting camera…'}
+                    />
                     <div
                       className="absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/75 via-black/30 to-transparent pointer-events-none"
                       aria-hidden="true"
@@ -556,6 +705,15 @@ export function CallStageView({
                         showListeningRing={false}
                       />
                     </div>
+                    {!isSelf && participant.videoEnabled && (
+                      <div
+                        className="inline-flex items-center gap-1.5 text-[11px] font-mono-tabular"
+                        style={{ color: 'var(--studio-ink-muted)' }}
+                      >
+                        <Loader2 size={12} className="animate-spin" />
+                        <span>Connecting camera…</span>
+                      </div>
+                    )}
                   </div>
                 )}
 

@@ -37,14 +37,52 @@ export const VOICE_CHANNELS: VoiceChannelDef[] = [
   },
 ];
 
-export const RTC_CONFIGURATION: RTCConfiguration = {
-  iceServers: [
+function buildIceServers(): RTCIceServer[] {
+  const servers: RTCIceServer[] = [
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
     { urls: 'stun:stun2.l.google.com:19302' },
     { urls: 'stun:global.stun.twilio.com:3478' },
-  ],
-  iceCandidatePoolSize: 4,
+    { urls: 'stun:openrelay.metered.ca:80' },
+  ];
+
+  const env =
+    typeof import.meta !== 'undefined' &&
+    (import.meta as unknown as { env?: Record<string, string | undefined> }).env
+      ? (import.meta as unknown as { env: Record<string, string | undefined> }).env
+      : undefined;
+
+  const customUrls = env?.VITE_TURN_URLS?.split(',')
+    .map((u) => u.trim())
+    .filter(Boolean);
+  if (customUrls && customUrls.length > 0 && env?.VITE_TURN_USERNAME && env?.VITE_TURN_CREDENTIAL) {
+    servers.push({
+      urls: customUrls,
+      username: env.VITE_TURN_USERNAME,
+      credential: env.VITE_TURN_CREDENTIAL,
+    });
+  } else {
+    servers.push(
+      {
+        urls: [
+          'turn:openrelay.metered.ca:80',
+          'turn:openrelay.metered.ca:443',
+          'turn:openrelay.metered.ca:443?transport=tcp',
+          'turns:openrelay.metered.ca:443?transport=tcp',
+        ],
+        username: 'openrelayproject',
+        credential: 'openrelayproject',
+      }
+    );
+  }
+
+  return servers;
+}
+
+export const RTC_CONFIGURATION: RTCConfiguration = {
+  iceServers: buildIceServers(),
+  iceCandidatePoolSize: 6,
+  iceTransportPolicy: 'all',
 };
 
 export function normalizeCallHandle(raw?: string | null): string {

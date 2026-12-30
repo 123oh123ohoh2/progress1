@@ -139,6 +139,7 @@ export function useVoiceCall({
   const remoteScreenStreamsRef = useRef<Record<string, MediaStream>>({});
   const screenSendersRef = useRef<WeakSet<RTCRtpSender>>(new WeakSet());
   const cameraSendersRef = useRef<WeakSet<RTCRtpSender>>(new WeakSet());
+  const lastIceRestartAtRef = useRef<Record<string, number>>({});
   const mutedBeforeDeafenRef = useRef<boolean>(false);
   const joinMediaSeqRef = useRef<number>(0);
   const callWsRoomRef = useRef<string | null>(null);
@@ -490,7 +491,16 @@ export function useVoiceCall({
       try {
         entry.makingOffer = true;
         entry.pendingNegotiation = false;
-        await entry.pc.setLocalDescription();
+        const needsIceRestart =
+          entry.pc.iceConnectionState === 'failed' ||
+          entry.pc.iceConnectionState === 'disconnected' ||
+          entry.pc.connectionState === 'failed';
+        if (needsIceRestart && typeof entry.pc.createOffer === 'function') {
+          const offer = await entry.pc.createOffer({ iceRestart: true });
+          await entry.pc.setLocalDescription(offer);
+        } else {
+          await entry.pc.setLocalDescription();
+        }
         if (entry.pc.localDescription?.type === 'offer') {
           dispatchSignal(
             {
@@ -553,6 +563,7 @@ export function useVoiceCall({
           entry.pc.ontrack = null;
           entry.pc.onnegotiationneeded = null;
           entry.pc.onconnectionstatechange = null;
+          entry.pc.oniceconnectionstatechange = null;
           entry.pc.close();
         } catch {
           // ignore
@@ -745,10 +756,41 @@ export function useVoiceCall({
           );
           rebuildRemoteStreamsForPeer(key);
         } else if (pc.connectionState === 'failed') {
-          try {
-            pc.restartIce();
-          } catch {
-            // ignore
+          const now = Date.now();
+          if (now - (lastIceRestartAtRef.current[key] ?? 0) > 8_000) {
+            lastIceRestartAtRef.current[key] = now;
+            try {
+              pc.restartIce();
+            } catch {
+              // ignore
+            }
+            scheduleNegotiation(key);
+          }
+        }
+      };
+
+      pc.oniceconnectionstatechange = () => {
+        if (pc.iceConnectionState === 'connected' || pc.iceConnectionState === 'completed') {
+          setActiveCall((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  status: 'connected',
+                  startedAt: prev.startedAt ?? Date.now(),
+                }
+              : prev
+          );
+          rebuildRemoteStreamsForPeer(key);
+        } else if (pc.iceConnectionState === 'failed') {
+          const now = Date.now();
+          if (now - (lastIceRestartAtRef.current[key] ?? 0) > 8_000) {
+            lastIceRestartAtRef.current[key] = now;
+            try {
+              pc.restartIce();
+            } catch {
+              // ignore
+            }
+            scheduleNegotiation(key);
           }
         }
       };
@@ -1939,7 +1981,12 @@ export function useVoiceCall({
       let camStream: MediaStream;
       try {
         camStream = await navigator.mediaDevices.getUserMedia({
-          video: { width: { ideal: 1280 }, height: { ideal: 720 }, facingMode: 'user' },
+          video: {
+            width: { ideal: 640, max: 1280 },
+            height: { ideal: 480, max: 720 },
+            frameRate: { ideal: 24, max: 30 },
+            facingMode: 'user',
+          },
         });
       } catch (constraintErr) {
         const cName =
@@ -2026,10 +2073,21 @@ export function useVoiceCall({
         track.onended = null;
         track.stop();
         for (const [peerKey, entry] of Object.entries(peersRef.current)) {
-          const sender = entry.pc.getSenders().find((s) => s.track?.id === track.id);
-          if (sender) {
+          const tx = entry.pc
+            .getTransceivers()
+            .find(
+              (t) =>
+                screenSendersRef.current.has(t.sender) &&
+                (t.sender.track?.id === track.id || t.receiver.track?.kind === track.kind)
+            );
+          if (tx) {
             try {
-              entry.pc.removeTrack(sender);
+              void tx.sender.replaceTrack(null).catch(() => {});
+              if (tx.direction === 'sendrecv') {
+                tx.direction = 'recvonly';
+              } else if (tx.direction === 'sendonly') {
+                tx.direction = 'inactive';
+              }
               scheduleNegotiation(peerKey);
             } catch {
               // ignore
@@ -2070,7 +2128,11 @@ export function useVoiceCall({
       let scr: MediaStream;
       try {
         scr = await navigator.mediaDevices.getDisplayMedia({
-          video: { frameRate: { ideal: 30, max: 60 } },
+          video: {
+            width: { ideal: 1280, max: 1920 },
+            height: { ideal: 720, max: 1080 },
+            frameRate: { ideal: 24, max: 30 },
+          },
           audio: true,
         });
       } catch (constraintErr) {
@@ -2101,16 +2163,6 @@ export function useVoiceCall({
         prevScr.getTracks().forEach((t) => {
           t.onended = null;
           t.stop();
-          for (const entry of Object.values(peersRef.current)) {
-            const sender = entry.pc.getSenders().find((s) => s.track?.id === t.id);
-            if (sender) {
-              try {
-                entry.pc.removeTrack(sender);
-              } catch {
-                // ignore
-              }
-            }
-          }
         });
       }
 
@@ -2121,9 +2173,10 @@ export function useVoiceCall({
         onToast(notice);
         return;
       }
+      videoTrack.enabled = true;
       if ('contentHint' in videoTrack) {
         try {
-          videoTrack.contentHint = 'detail';
+          videoTrack.contentHint = 'motion';
         } catch {
           // ignore
         }
@@ -2137,11 +2190,26 @@ export function useVoiceCall({
 
       for (const [peerKey, entry] of Object.entries(peersRef.current)) {
         for (const track of scr.getTracks()) {
+          track.enabled = true;
           try {
-            const sender = entry.pc.addTrack(track, scr);
-            screenSendersRef.current.add(sender);
-          } catch {
-            // ignore
+            const reusableTx = entry.pc
+              .getTransceivers()
+              .find(
+                (tx) =>
+                  screenSendersRef.current.has(tx.sender) &&
+                  tx.currentDirection !== 'stopped' &&
+                  tx.direction !== 'stopped' &&
+                  tx.receiver.track?.kind === track.kind
+              );
+            if (reusableTx) {
+              reusableTx.direction = 'sendrecv';
+              await reusableTx.sender.replaceTrack(track);
+            } else {
+              const sender = entry.pc.addTrack(track, scr);
+              screenSendersRef.current.add(sender);
+            }
+          } catch (err) {
+            console.warn('[call] attach screen track failed:', err);
           }
         }
         scheduleNegotiation(peerKey);
@@ -2493,6 +2561,76 @@ export function useVoiceCall({
     }, SPEAKING_SAMPLE_MS);
     return () => window.clearInterval(timer);
   }, [activeCall?.callId]);
+
+  // Auto-recover stuck ICE connections or zero-frame remote video streams by renegotiating with TURN relay candidates
+  useEffect(() => {
+    if (!activeCall) return;
+    const timer = window.setInterval(() => {
+      const curr = activeCallRef.current;
+      if (!curr) return;
+      const now = Date.now();
+      const participants = participantsByCallIdRef.current[curr.callId] || [];
+
+      for (const [peerKey, entry] of Object.entries(peersRef.current)) {
+        if (now - (lastIceRestartAtRef.current[peerKey] ?? 0) < 12_000) continue;
+
+        const iceState = entry.pc.iceConnectionState;
+        if (iceState === 'failed' || iceState === 'disconnected') {
+          lastIceRestartAtRef.current[peerKey] = now;
+          try {
+            entry.pc.restartIce();
+          } catch {
+            // ignore
+          }
+          scheduleNegotiation(peerKey);
+          continue;
+        }
+
+        const participant = participants.find(
+          (p) => normalizeCallHandle(p.handle) === peerKey
+        );
+        const remoteCam = remoteStreamsRef.current[peerKey];
+        const remoteScr = remoteScreenStreamsRef.current[peerKey];
+        const expectsVideo = Boolean(
+          participant?.videoEnabled ||
+            participant?.screenSharing ||
+            remoteCam?.getVideoTracks().some((t) => t.readyState === 'live') ||
+            remoteScr?.getVideoTracks().some((t) => t.readyState === 'live')
+        );
+        if (!expectsVideo || typeof entry.pc.getStats !== 'function') continue;
+
+        void entry.pc
+          .getStats()
+          .then((stats) => {
+            let sawInboundVideo = false;
+            let gotAnyVideoBytes = false;
+            stats.forEach((report) => {
+              if (report.type === 'inbound-rtp' && report.kind === 'video') {
+                sawInboundVideo = true;
+                if ((report.bytesReceived ?? 0) > 0 || (report.framesDecoded ?? 0) > 0) {
+                  gotAnyVideoBytes = true;
+                }
+              }
+            });
+            if (sawInboundVideo && !gotAnyVideoBytes && peersRef.current[peerKey] === entry) {
+              const checkNow = Date.now();
+              if (checkNow - (lastIceRestartAtRef.current[peerKey] ?? 0) >= 12_000) {
+                lastIceRestartAtRef.current[peerKey] = checkNow;
+                try {
+                  entry.pc.restartIce();
+                } catch {
+                  // ignore
+                }
+                scheduleNegotiation(peerKey);
+              }
+            }
+          })
+          .catch(() => {});
+      }
+    }, 5_000);
+
+    return () => window.clearInterval(timer);
+  }, [activeCall?.callId, scheduleNegotiation]);
 
   // Cleanup everything on unmount
   useEffect(() => {
